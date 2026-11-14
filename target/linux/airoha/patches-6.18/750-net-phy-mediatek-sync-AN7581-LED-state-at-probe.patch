@@ -1,0 +1,34 @@
+Subject: [PATCH] net: phy: mediatek: sync the AN7581 LED state at probe
+
+an7581_phy_probe() never calls mtk_phy_leds_state_init(), unlike the
+MT7981, MT7988 and 2.5GE probes.  The driver therefore starts with an
+all-zero cached led_state while the hardware LED control registers are
+still in their power-on state, where the PHY's own LED engine drives
+each jack LED from link/activity.
+
+mtk_phy_hw_led_on_set() and mtk_phy_hw_led_blink_set() only touch the
+registers when the cached state changes.  With a zero cache the first
+"LED off" request from userspace (trigger none, default 0) is therefore
+a no-op: the cached bit is already clear, so nothing is written and the
+jack LED keeps showing link/activity until an "on" write flips the bit
+and the following "off" write finally lands.
+
+Call mtk_phy_leds_state_init() so the cache is populated from the
+registers at probe time and the first off request reaches the hardware.
+
+Tested on a Gemtek XR1710G (AN7581): after boot the lan3/lan4 jack LEDs
+follow the LED configuration immediately, instead of needing a manual
+on/off flush first.
+
+---
+--- a/drivers/net/phy/mediatek/mtk-ge-soc.c
++++ b/drivers/net/phy/mediatek/mtk-ge-soc.c
+@@ -1433,6 +1433,8 @@ static int an7581_phy_probe(struct phy_device *phydev)
+ 		return -ENOMEM;
+ 
+ 	phydev->priv = priv;
+ 
++	mtk_phy_leds_state_init(phydev);
++
+ 	return 0;
+ }
