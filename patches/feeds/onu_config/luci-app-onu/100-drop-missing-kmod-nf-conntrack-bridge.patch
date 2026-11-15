@@ -1,0 +1,20 @@
+From: zhangjianguo <janegle@gmail.com>
+Subject: [PATCH] luci-app-onu: drop kmod-nf-conntrack-bridge dependency
+
+ImmortalWrt does not define a kmod-nf-conntrack-bridge package (the
+kernel symbol is built in via target/linux/airoha/an7581/config-6.18:
+CONFIG_NF_CONNTRACK_BRIDGE=y), so the apk install step fails with
+"no such package". The bridge conntrack feature is in the kernel, so
+drop the packaging dependency.
+
+--- a/luci-app-onu/Makefile
++++ b/luci-app-onu/Makefile
+@@ -29,7 +29,7 @@
+ # and the bridge silently stays in the software path.
+ LUCI_DEPENDS:=+luci-base +airoha-ponctl +airoha-pond \
+ 	+mtd +ubi-utils +nand-utils +jshn +jsonfilter \
+-	+firewall4 +kmod-nft-bridge +kmod-nft-offload +kmod-nf-conntrack-bridge \
++	+firewall4 +kmod-nft-bridge +kmod-nft-offload \
+ 	+omcproxy +ppp-mod-pppoe
+ PKG_VERSION:=0.1.0
+ # 10: the shipped voice configuration drops the two line sections - the board has
