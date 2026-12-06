@@ -1,6 +1,37 @@
 # Put your custom commands here that should be executed once
 # the system init finished. By default this file does nothing.
 
+# ---- XR1710G Wi-Fi layout: re-apply at every boot so it survives ----
+# sysupgrade -c / a config reset.  2.4G ch6/HE20, 5G 149/80MHz no-DFS,
+# 6G ch37/320MHz with SU beamforming on (MU off).
+wifi_tune() {
+	local changed=0 s o v
+	set_opt() {
+		s=$1; o=$2; v=$3
+		if [ "$(uci -q get wireless.$s.$o)" != "$v" ]; then
+			uci set wireless.$s.$o="$v"
+			changed=1
+		fi
+	}
+	set_opt radio0 channel 6
+	set_opt radio0 htmode HE20
+	set_opt radio1 channel 149
+	set_opt radio1 htmode EHT80
+	set_opt radio1 ieee80211h 0
+	set_opt radio2 channel 37
+	set_opt radio2 htmode EHT320
+	set_opt radio2 eht_su_beamformer 1
+	set_opt radio2 eht_mu_beamformer 0
+	set_opt radio2 he_su_beamformer 1
+	set_opt radio2 he_mu_beamformer 0
+	if [ "$changed" = "1" ]; then
+		uci commit wireless
+		wifi reload
+	fi
+}
+wifi_tune
+
+# 6G/5G NPU TX through PCIe0 (Gen3 x2) instead of PCIe2 (Gen2 x1).
 if [ -w /sys/module/mt7996e/parameters/npu_tx_band_map ]; then
 	if [ "$(cat /sys/module/mt7996e/parameters/npu_tx_band_map)" != "2" ]; then
 		echo 2 > /sys/module/mt7996e/parameters/npu_tx_band_map
