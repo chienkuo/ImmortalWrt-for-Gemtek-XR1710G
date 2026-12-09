@@ -21,7 +21,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -3,11 +3,14 @@
+@@ -3,10 +3,13 @@
   * Copyright (c) 2024 AIROHA Inc
   * Author: Lorenzo Bianconi <lorenzo@kernel.org>
   */
@@ -30,12 +30,11 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  #include <linux/of_net.h>
  #include <linux/of_reserved_mem.h>
 +#include <linux/if_vlan.h>
- #include <linux/pcs/pcs.h>
  #include <linux/platform_device.h>
 +#include <linux/slab.h>
  #include <linux/tcp.h>
+ #include <linux/pcs/pcs.h>
  #include <linux/u64_stats_sync.h>
- #include <net/dst_metadata.h>
 @@ -20,6 +23,8 @@
  
  #include "airoha_regs.h"
@@ -45,7 +44,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  
  #ifdef CONFIG_AIROHA_PON_COMPAT
  #define AIROHA_PON_FE_BASE		0x1fb50000
-@@ -898,6 +903,89 @@
+@@ -896,6 +901,89 @@
  	return 0;
  }
  
@@ -135,7 +134,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
  {
  	enum dma_data_direction dir = page_pool_get_dma_dir(q->page_pool);
-@@ -907,9 +995,10 @@
+@@ -905,9 +993,10 @@
  	while (done < budget) {
  		struct airoha_queue_entry *e = &q->entry[q->tail];
  		struct airoha_qdma_desc *desc = &q->desc[q->tail];
@@ -148,7 +147,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  		int data_len, len;
  		struct page *page;
  
-@@ -937,6 +1026,47 @@
+@@ -935,6 +1024,47 @@
  
  		msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
  		netdev = netdev_from_priv(dev);
@@ -196,7 +195,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  
  		if (!q->skb) { /* first buffer */
  			q->skb = napi_build_skb(e->buf - AIROHA_RX_HEADROOM,
-@@ -1002,10 +1132,20 @@
+@@ -1000,10 +1130,20 @@
  					     false);
  
  		done++;
@@ -217,7 +216,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  		if (q->skb) {
  			dev_kfree_skb(q->skb);
  			q->skb = NULL;
-@@ -1200,6 +1340,20 @@
+@@ -1198,6 +1338,20 @@
  					continue;
  
  				netif_wake_subqueue(netdev, j);
@@ -238,7 +237,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  			}
  		}
  	}
-@@ -1295,15 +1449,34 @@
+@@ -1293,15 +1447,34 @@
  		q->queued--;
  
  		if (skb) {
@@ -279,7 +278,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  
  			dev_kfree_skb_any(skb);
  		}
-@@ -2398,15 +2571,29 @@
+@@ -2396,15 +2569,29 @@
  		return -EBUSY;
  	}
  
@@ -317,8 +316,8 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
 +	}
  	err = airoha_set_vip_for_gdm_port(dev, true);
  	if (err)
- 		goto err_phy_stop;
-@@ -2431,12 +2618,32 @@
+ 		return err;
+@@ -2429,6 +2616,23 @@
  	if (netdev->features & NETIF_F_LRO)
  		airoha_dev_lro_enable(dev);
  
@@ -339,27 +338,11 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
 +		}
 +	}
 +
-+return 0;
  	return 0;
- 
- err_phy_stop:
- 	netif_tx_stop_all_queues(netdev);
--	phylink_stop(dev->phylink);
--	phylink_disconnect_phy(dev->phylink);
-+	if (dev->phylink) {
-+		phylink_stop(dev->phylink);
-+		phylink_disconnect_phy(dev->phylink);
-+	}
- 
- 	return err;
  }
-@@ -2446,9 +2653,16 @@
- 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
- 	struct airoha_gdm_port *port = dev->port;
  
--	phylink_stop(dev->phylink);
-+	if (dev->phylink)
-+		phylink_stop(dev->phylink);
+@@ -2438,6 +2642,12 @@
+ 	struct airoha_gdm_port *port = dev->port;
  
  	netif_tx_disable(netdev);
 +	if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
@@ -371,7 +354,20 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  	airoha_set_vip_for_gdm_port(dev, false);
  
  	if (--port->users)
-@@ -2822,38 +3036,135 @@
+@@ -2450,8 +2660,10 @@
+ 	if (netdev->features & NETIF_F_LRO)
+ 		airoha_dev_lro_disable(dev);
+ 
+-	phylink_stop(dev->phylink);
+-	phylink_disconnect_phy(dev->phylink);
++	if (dev->phylink) {
++		phylink_stop(dev->phylink);
++		phylink_disconnect_phy(dev->phylink);
++	}
+ 
+ 	return 0;
+ }
+@@ -2817,38 +3029,135 @@
  	return 0;
  }
  
@@ -522,7 +518,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  		if (skb_cow_head(skb, 0))
  			goto error;
  
-@@ -2867,24 +3178,47 @@
+@@ -2862,24 +3171,47 @@
  	}
  
  	fport = airoha_get_fe_port(dev);
@@ -572,7 +568,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  		netif_tx_stop_queue(txq);
  		q->txq_stopped = true;
  		spin_unlock_bh(&q->lock);
-@@ -2893,12 +3227,10 @@
+@@ -2888,12 +3220,10 @@
  		return NETDEV_TX_BUSY;
  	}
  
@@ -588,7 +584,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  		goto error_unlock;
  
  	e->dma_type = AIROHA_DMA_MAP_SINGLE;
-@@ -2933,14 +3265,28 @@
+@@ -2928,14 +3258,28 @@
  			break;
  
  		len = skb_frag_size(frag);
@@ -619,7 +615,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  
  	skb_tx_timestamp(skb);
  	netdev_tx_sent_queue(txq, skb->len);
-@@ -2966,11 +3312,62 @@
+@@ -2961,11 +3305,62 @@
  error_unlock:
  	spin_unlock_bh(&q->lock);
  error:
@@ -683,7 +679,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  }
  
  static void airoha_ethtool_get_drvinfo(struct net_device *netdev,
-@@ -3049,6 +3446,9 @@
+@@ -3044,6 +3439,9 @@
  {
  	struct airoha_gdm_dev *dev = netdev_priv(netdev);
  
@@ -693,7 +689,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  	return phylink_ethtool_ksettings_get(dev->phylink, cmd);
  }
  
-@@ -3057,6 +3457,9 @@
+@@ -3052,6 +3450,9 @@
  				  const struct ethtool_link_ksettings *cmd)
  {
  	struct airoha_gdm_dev *dev = netdev_priv(netdev);
@@ -703,7 +699,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  
  	return phylink_ethtool_ksettings_set(dev->phylink, cmd);
  }
-@@ -3924,6 +4327,210 @@
+@@ -3919,6 +4320,210 @@
  	.ndo_setup_tc		= airoha_dev_tc_setup,
  };
  
@@ -914,7 +910,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  static const struct ethtool_ops airoha_ethtool_ops = {
  	.get_drvinfo		= airoha_ethtool_get_drvinfo,
  	.get_eth_mac_stats      = airoha_ethtool_get_mac_stats,
-@@ -4195,9 +4802,22 @@
+@@ -4190,9 +4795,22 @@
  	dev->port = port;
  	dev->eth = eth;
  	dev->nbq = nbq;
@@ -938,7 +934,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  }
  
  static int airoha_alloc_gdm_port(struct airoha_eth *eth,
-@@ -4497,7 +5117,8 @@
+@@ -4491,7 +5109,8 @@
  
  			netdev = netdev_from_priv(dev);
  			unregister_netdev(netdev);

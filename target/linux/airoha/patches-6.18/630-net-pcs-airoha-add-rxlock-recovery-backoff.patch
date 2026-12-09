@@ -24,6 +24,10 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  drivers/net/pcs/airoha/pcs-an7581.c | 40 +++++++++++++++++++++++++++++-------
  drivers/net/pcs/airoha/pcs-airoha.h |  5 +++++
  2 files changed, 39 insertions(+), 6 deletions(-)
+Rebased onto the Linux 6.18.66 / ImmortalWrt 6.18 patch stack: the hunk
+context was refreshed for the updated driver (the upstream counter check is
+inlined and the SigDet threshold macro was dropped by the new base); the
+recovery logic is unchanged.
 
 --- a/drivers/net/pcs/airoha/pcs-an7581.c
 +++ b/drivers/net/pcs/airoha/pcs-an7581.c
@@ -32,11 +36,11 @@ Signed-off-by: naoki66 <naoki66@qq.com>
   * Author: Christian Marangi <ansuelsmth@gmail.com>
   */
 +#include <linux/jiffies.h>
- #include <linux/math.h>
  #include <linux/phy/phy.h>
  #include <linux/pcs/pcs-airoha.h>
-@@ -3579,25 +3580,59 @@
- 	return count >= AIROHA_PCS_MAX_RX_SIGDET_PRESENCE_CNT;
+ #include <linux/phylink.h>
+@@ -3572,25 +3573,59 @@
+ 	return count >= 4;
  }
  
 +/* In-band AN poll rounds a PCS that is stuck since bringup may stay down
@@ -47,7 +51,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  int an7581_pcs_rxlock_workaround(struct airoha_pcs_priv *priv, int index)
  {
  	struct airoha_pcs_maps *maps = &priv->maps[index];
--	u32 val = 0;
+-	u32 val;
 +	u32 an_done = 0, val = 0;
  
  	/* Check if PCS is UP or Down */
@@ -99,7 +103,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	 */
 --- a/drivers/net/pcs/airoha/pcs-airoha.h
 +++ b/drivers/net/pcs/airoha/pcs-airoha.h
-@@ -1674,6 +1677,11 @@
+@@ -1674,6 +1674,11 @@
  	u8 pon_tx_term_sel;
  	u8 pon_rx_term_sel;
  

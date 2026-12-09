@@ -22,10 +22,15 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  .../net/pcs/airoha/pcs-airoha-common.c     | 86 ++++++++++-----------
  drivers/net/pcs/airoha/pcs-airoha.h        |  3 ++
  2 files changed, 49 insertions(+), 40 deletions(-)
+Rebased onto the Linux 6.18.66 / ImmortalWrt 6.18 patch stack. The rate adapter
+is already programmed unconditionally from airoha_pcs_link_up() by the
+preceding 620 patch, so the link_up() refactor is not needed here: this
+rebased patch only adds the early programming from pcs_get_state() and the
+speed cache that avoids rewriting the registers on every poll.
 
 --- a/drivers/net/pcs/airoha/pcs-airoha-common.c
 +++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
-@@ -632,6 +632,54 @@
+@@ -626,6 +626,54 @@
  	state->duplex = DUPLEX_FULL;
  }
  
@@ -80,7 +85,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index,
  					 struct phylink_link_state *state)
  {
-@@ -660,6 +708,17 @@
+@@ -654,6 +702,17 @@
  	state->an_complete = !!(an_done & AIROHA_PCS_USXGMII_PCS_AN_COMPLETE);
  
  	phylink_decode_usxgmii_word(state, lpa);
@@ -98,58 +103,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  }
  
  static void airoha_pcs_get_state_10gbaser(struct airoha_pcs_priv *priv, int index,
-@@ -1000,48 +1059,10 @@
- 
- 	if (interface == PHY_INTERFACE_MODE_USXGMII ||
- 	    interface == PHY_INTERFACE_MODE_10GBASER) {
--		u32 mode;
--		u32 rate_adapt;
--
--		switch (speed) {
--		case SPEED_10000:
--			rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_10000;
--			mode = AIROHA_PCS_USXGMII_MODE_10000;
--			break;
--		case SPEED_5000:
--			rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_5000;
--			mode = AIROHA_PCS_USXGMII_MODE_5000;
--			break;
--		case SPEED_2500:
--			rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_2500;
--			mode = AIROHA_PCS_USXGMII_MODE_2500;
--			break;
--		case SPEED_1000:
--			rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_1000;
--			mode = AIROHA_PCS_USXGMII_MODE_1000;
--			break;
--		case SPEED_100:
--			rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_100;
--			mode = AIROHA_PCS_USXGMII_MODE_100;
--			break;
--		default:
--			/* Not supported */
-+		if (airoha_pcs_usxgmii_rate_adapt(priv, port->index, speed))
- 			return;
--		}
- 
--		/* Force USXGMII to selected speed */
--		regmap_update_bits(maps->usxgmii_pcs,
--				   AIROHA_PCS_USXGMII_PCS_AN_CONTROL_7,
--				   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE |
--				   AIROHA_PCS_USXGMII_MODE,
--				   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE | mode);
--
--		regmap_update_bits(maps->hsgmii_rate_adp,
--				   AIROHA_PCS_HSGMII_RATE_ADAPT_CTRL_11,
--				   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_EN |
--				   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE,
--				   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_EN |
--				   rate_adapt);
-+		priv->usxgmii_rate_adapt_speed[port->index] = speed;
- 	}
- 
- 	if (neg_mode != PHYLINK_PCS_NEG_INBAND_ENABLED) {
-@@ -1495,6 +1516,10 @@
+@@ -1484,6 +1543,10 @@
  
  	priv->dev = dev;
  	priv->data = data;
@@ -162,7 +116,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		if (ret)
 --- a/drivers/net/pcs/airoha/pcs-airoha.h
 +++ b/drivers/net/pcs/airoha/pcs-airoha.h
-@@ -1664,6 +1664,9 @@
+@@ -1661,6 +1661,9 @@
  	struct regmap *pcs_ana;
  	struct regmap_field **pcs_ana_fields[2];
  

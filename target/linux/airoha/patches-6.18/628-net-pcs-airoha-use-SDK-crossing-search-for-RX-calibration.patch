@@ -24,9 +24,12 @@ linux/arch/arm64/mach-econet/sgmii/air_eth_xsgmii.c
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Signed-off-by: naoki66 <naoki66@qq.com>
 Assisted-by: Codex:GPT-5.6-sol
+Rebased onto the Linux 6.18.66 / ImmortalWrt 6.18 patch stack: only the hunk
+context was refreshed for the updated driver, the search logic is unchanged.
+
 --- a/drivers/net/pcs/airoha/pcs-an7581.c
 +++ b/drivers/net/pcs/airoha/pcs-an7581.c
-@@ -1484,28 +1484,22 @@ static unsigned int an7581_pcs_apply_cdr
+@@ -1484,28 +1484,22 @@
  static u32 an7581_pcs_rx_prcal_idac_major(struct airoha_pcs_priv *priv,
  					  int index, u32 target_fl_out)
  {
@@ -47,7 +50,7 @@ Assisted-by: Codex:GPT-5.6-sol
  		fl_out = an7581_pcs_apply_cdr_pr_idac(priv, index, cdr_pr_idac_tmp);
  
 -		/* Use absolute values to find the closest one to target */
--		fl_out_diff_new = abs_diff(fl_out, target_fl_out);
+-		fl_out_diff_new = abs(fl_out - target_fl_out);
 -		dev_dbg(priv->dev, "Tested CDR Pr Idac: %x Fl Out: %x Diff: %u\n",
 -			cdr_pr_idac_tmp, fl_out, fl_out_diff_new);
 -		if (fl_out_diff_new < fl_out_diff) {

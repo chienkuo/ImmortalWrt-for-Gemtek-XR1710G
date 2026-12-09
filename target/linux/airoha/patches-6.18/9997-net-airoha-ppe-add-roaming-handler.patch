@@ -239,7 +239,7 @@ Adapted to the 6.18 tree.
 +	addr.nl_pad = 0;
 +	addr.nl_pid = 65533;
 +	addr.nl_groups = 1 << (RTNLGRP_NEIGH - 1);
-+	ret = kernel_bind(sock, (struct sockaddr_unsized *)&addr, sizeof(addr));
++	ret = kernel_bind(sock, (struct sockaddr *)&addr, sizeof(addr));
 +	if (ret < 0) {
 +		dev_warn(eth->dev,
 +			 "PPE roaming: unable to bind socket\n");

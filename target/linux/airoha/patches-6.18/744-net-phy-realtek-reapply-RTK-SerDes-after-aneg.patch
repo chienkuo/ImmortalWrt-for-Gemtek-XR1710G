@@ -111,7 +111,7 @@ Assisted-by: Codex:GPT-5.6-sol
 +		return;
 +
  	if (phydev->state != PHY_RUNNING) {
- 		if (!READ_ONCE(priv->sds_work_disabled)) {
+ 		if (!priv->sds_work_disabled) {
 @@ -3235,6 +3242,8 @@
  	priv->enable_pma_low_power = device_property_read_bool(dev, "realtek,enable-pma-low-power");
  	priv->patch_rtk_serdes =
