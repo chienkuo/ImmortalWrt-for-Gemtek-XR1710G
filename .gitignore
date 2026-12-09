@@ -51,3 +51,6 @@ git-src
 /downloads/
 /bugreport-xr1710g-cpu1-bit63/
 *.zip
+# 非本项目文件，禁止提交
+/Dopamine-jb
+/.onvif360.py
