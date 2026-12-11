@@ -1,0 +1,22 @@
+From: naoki66 <naoki66@qq.com>
+Subject: [PATCH] watchdog: airoha: raise the default heartbeat to 28 seconds
+
+The AN7581 watchdog runs at bus/2 (= 150 MHz) and a 28-bit counter, so the
+maximum timeout is 28 seconds.  The 24-second default leaves headroom that
+the hardware does not need, and procd still requests the full window on
+systems that do not configure it.  Use the maximum as the default like the
+vendor firmware, so a slow userspace restart does not reset the SoC.
+
+Signed-off-by: naoki66 <naoki66@qq.com>
+---
+--- a/drivers/watchdog/airoha_wdt.c
++++ b/drivers/watchdog/airoha_wdt.c
+@@ -40,7 +40,7 @@
+ 	void __iomem *base;
+ };
+ 
+-#define WDT_HEARTBEAT			24
++#define WDT_HEARTBEAT			28
+ static int heartbeat = WDT_HEARTBEAT;
+ module_param(heartbeat, int, 0);
+ MODULE_PARM_DESC(heartbeat, "Watchdog heartbeats in seconds. (default="
