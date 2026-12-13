@@ -3,9 +3,9 @@
 
 # ---- XR1710G Wi-Fi layout: re-apply at every boot so it survives ----
 # sysupgrade -c / a config reset.  2.4G ch6/HE20, 5G 149/80MHz no-DFS,
-# 6G ch37/320MHz with SU/MU beamforming OFF: with eBF enabled the MT7996
-# firmware pins the 6 GHz rate to MCS7 (~100-200 Mbps).  Same class as the
-# earlier 5GHz EHT-beamforming degradation (commit 38963c46325).
+# 5G/6G with SU/MU beamforming OFF: with eBF enabled the MT7996 firmware
+# pins the 6 GHz rate to MCS7 (~100-200 Mbps) and the 5 GHz link degrades
+# over time to ~200 Mbps (beamforming feedback errors, commit 38963c46325).
 if [ -e /etc/config/wireless ] && uci -q get wireless.radio0 >/dev/null 2>&1; then
 	wifi_tune() {
 		local changed=0 s o v
@@ -21,6 +21,10 @@ if [ -e /etc/config/wireless ] && uci -q get wireless.radio0 >/dev/null 2>&1; th
 		set_opt radio1 channel 149
 		set_opt radio1 htmode EHT80
 		set_opt radio1 ieee80211h 0
+		set_opt radio1 eht_su_beamformer 0
+		set_opt radio1 eht_mu_beamformer 0
+		set_opt radio1 he_su_beamformer 0
+		set_opt radio1 he_mu_beamformer 0
 		set_opt radio2 channel 37
 		set_opt radio2 htmode EHT320
 		set_opt radio2 eht_su_beamformer 0
