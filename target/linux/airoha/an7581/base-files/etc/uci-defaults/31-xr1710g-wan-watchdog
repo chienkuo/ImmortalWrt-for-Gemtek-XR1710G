@@ -1,0 +1,42 @@
+#!/bin/sh
+# Default configuration for the opt-in XR1710G wan uplink watchdog.
+# The watchdog stays disabled until enabled=1 is committed.
+
+. /lib/functions.sh
+
+case "$(board_name)" in
+gemtek,xr1710g*)
+	;;
+*)
+	exit 0
+	;;
+esac
+
+[ -f /etc/config/xr1710g-wan-watchdog ] && exit 0
+
+cat > /etc/config/xr1710g-wan-watchdog <<'EOF'
+config watchdog 'global'
+	# Set to 1 to let the AP re-initialise the wan port on its own when the
+	# link is up but the directly connected gateway cannot be reached.
+	option enabled '0'
+	option device 'wan'
+	# The directly connected gateway (the ONT). Empty means "use
+	# network.lan.gateway".
+	option gateway ''
+	option interval '5'
+	# Carrier must be stable this long before the gateway is probed.
+	option min_link_up '20'
+	# Unreachable this long (after the link is stable) triggers a recovery.
+	option ping_grace '60'
+	# How long to wait for the uplink to come back after a recovery.
+	option verify_timeout '20'
+	# Minimum time between two recoveries, and the per-boot action budget.
+	option cooldown '300'
+	option max_actions '6'
+	# Flush the bridge FDB entries learnt on wan before re-initialising it.
+	option flush_fdb '1'
+	# Also restart bridger to drop its offloaded flows (rarely needed).
+	option restart_bridger '0'
+EOF
+
+exit 0

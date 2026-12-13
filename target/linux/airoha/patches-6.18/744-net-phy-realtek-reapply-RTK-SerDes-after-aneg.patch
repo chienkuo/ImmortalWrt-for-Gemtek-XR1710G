@@ -28,6 +28,20 @@ carrier is down for a grace window of complete PCS polling rounds, then
 pulse again if needed. Stop retrying only after netdev carrier is up, and
 restart the sequence if carrier later drops while copper remains up.
 
+A pulse is only valid for the AN cycle it was applied in. If the copper
+link drops again while the retry is waiting for carrier - for example
+while an ONT reboots through several short AN cycles - the pending pulse
+predates the AN that produces the next link-up, and the carrier that
+follows must not credit it. On an XR1710G whose ONT rebooted, the pulse
+was applied at 18:15:58, the link dropped at 18:15:59, came back at
+18:16:07 and carrier was credited at 18:16:08 as "recovered after 1
+flow_s pulse(s)" without a new pulse; the wan link then stayed up with a
+dead data path until the cable was physically re-plugged (which applied a
+fresh post-AN pulse). Mark the pending pulse stale when the link drops
+during the retry, and re-apply the flow_s values before accepting the
+carrier. Bound the corrective re-applies so a pulse that perturbs the
+link cannot rearm itself indefinitely.
+
 phylink re-enters config_aneg() on every netdev open, after the in-band
 PCS has been latched again. Re-apply the tuned flow_s values there as
 well, so an open that follows a torn-down probe-time instance (one whose
@@ -82,8 +96,8 @@ Assisted-by: Codex:GPT-5.6-sol
  	u32 mask = GENMASK(patch->msb, patch->lsb);
 --- a/drivers/net/phy/realtek/phy_patch_rtl826x.h
 +++ b/drivers/net/phy/realtek/phy_patch_rtl826x.h
-@@ -13,5 +13,6 @@
- 			      u32 sds_reg, u32 data);
+@@ -11,5 +11,6 @@
+ 
  int rtl8261n_phy_patch_db_init(struct phy_device *phydev);
  int rtl8264b_phy_patch_db_init(struct phy_device *phydev);
 +int rtl826x_phy_patch_rtk_serdes(struct phy_device *phydev);
@@ -91,18 +105,23 @@ Assisted-by: Codex:GPT-5.6-sol
  #endif
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
-@@ -24,6 +24,9 @@
+@@ -25,6 +25,15 @@
  
  #include "realtek.h"
  
 +/* Let the HZ-driven PCS poll observe the new in-band word before retrying. */
 +#define RTL826X_RTK_SERDES_CARRIER_GRACE_POLLS	120
 +
++/* Bound the corrective re-applies after a copper AN restart. A flow_s pulse
++ * can itself make C45 report link down while the PHY restarts AN; without a
++ * cap a pulse that perturbs the link could otherwise keep re-arming itself.
++ */
++#define RTL826X_RTK_SERDES_MAX_REVALIDATE	4
++
  #define RTL8201F_IER				0x13
  
  #define RTL8201F_ISR				0x1e
-@@ -3206,6 +3209,10 @@
- static void rtl826x_link_change_notify(struct phy_device *phydev)
+@@ -3315,6 +3324,10 @@
  {
  	struct rtl826x_priv *priv = phydev->priv;
  
@@ -112,7 +131,8 @@ Assisted-by: Codex:GPT-5.6-sol
 +
  	if (phydev->state != PHY_RUNNING) {
  		if (!priv->sds_work_disabled) {
-@@ -3235,6 +3242,8 @@
+ 			disable_delayed_work(&priv->sds_work);
+@@ -3353,6 +3366,8 @@
  	priv->enable_pma_low_power = device_property_read_bool(dev, "realtek,enable-pma-low-power");
  	priv->patch_rtk_serdes =
  		device_property_read_bool(dev, "realtek,patch-rtk-serdes");
@@ -121,7 +141,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	priv->phydev = phydev;
  	phydev->priv = priv;
  
-@@ -3425,11 +3434,26 @@
+@@ -3510,11 +3525,28 @@
  
  static int rtl826x_config_aneg(struct phy_device *phydev)
  {
@@ -135,6 +155,8 @@ Assisted-by: Codex:GPT-5.6-sol
 +		priv->rtk_serdes_state = RTL826X_RTK_SERDES_PULSE;
 +		priv->rtk_serdes_pulse_count = 0;
 +		priv->rtk_serdes_carrier_polls = 0;
++		priv->rtk_serdes_revalidate = 0;
++		priv->rtk_serdes_pulse_stale = false;
 +		/* phylink re-enters this callback on every netdev open, after
 +		 * the in-band PCS has been latched again. Re-apply the tuned
 +		 * flow_s values here as well so that path does not depend on
@@ -148,7 +170,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	if (phydev->autoneg == AUTONEG_DISABLE)
  		return genphy_c45_pma_setup_forced(phydev);
  
-@@ -3459,8 +3483,33 @@
+@@ -3544,8 +3576,34 @@
  	return genphy_c45_check_and_restart_aneg(phydev, changed);
  }
  
@@ -171,6 +193,7 @@ Assisted-by: Codex:GPT-5.6-sol
 +
 +	priv->rtk_serdes_state = RTL826X_RTK_SERDES_RELEASE;
 +	priv->rtk_serdes_carrier_polls = 0;
++	priv->rtk_serdes_pulse_stale = false;
 +
 +	return 0;
 +}
@@ -182,7 +205,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	int status;
  	int ret;
  
-@@ -3491,7 +3540,96 @@
+@@ -3576,7 +3634,121 @@
  			return ret;
  	}
  
@@ -219,6 +242,13 @@ Assisted-by: Codex:GPT-5.6-sol
 +			priv->rtk_serdes_state = RTL826X_RTK_SERDES_PULSE;
 +			priv->rtk_serdes_pulse_count = 0;
 +			priv->rtk_serdes_carrier_polls = 0;
++		} else if (priv->rtk_serdes_state != RTL826X_RTK_SERDES_PULSE) {
++			/* The pulse was applied before this copper AN was started,
++			 * so it is not evidence for the link-up that ends this
++			 * cycle. Do not let the carrier that follows credit it:
++			 * re-apply the tuned flow_s values first.
++			 */
++			priv->rtk_serdes_pulse_stale = true;
 +		}
 +
 +		if (!aneg_done || priv->rtk_serdes_state == RTL826X_RTK_SERDES_PULSE) {
@@ -237,6 +267,7 @@ Assisted-by: Codex:GPT-5.6-sol
 +		priv->rtk_serdes_state = RTL826X_RTK_SERDES_PULSE;
 +		priv->rtk_serdes_pulse_count = 0;
 +		priv->rtk_serdes_carrier_polls = 0;
++		priv->rtk_serdes_revalidate = 0;
 +	}
 +
 +	if (!aneg_done) {
@@ -258,10 +289,27 @@ Assisted-by: Codex:GPT-5.6-sol
 +		}
 +
 +		if (netif_carrier_ok(phydev->attached_dev)) {
++			if (priv->rtk_serdes_pulse_stale) {
++				priv->rtk_serdes_pulse_stale = false;
++				if (priv->rtk_serdes_revalidate <
++				    RTL826X_RTK_SERDES_MAX_REVALIDATE) {
++					priv->rtk_serdes_revalidate++;
++					phydev_info(phydev,
++						    "copper AN restarted after flow_s pulse %u, re-applying (%u)\n",
++						    priv->rtk_serdes_pulse_count,
++						    priv->rtk_serdes_revalidate);
++					return rtl826x_rtk_serdes_pulse(phydev);
++				}
++
++				phydev_warn(phydev,
++					    "flow_s re-apply limit reached, keeping carrier\n");
++			}
++
 +			phydev_info(phydev,
 +				    "RTK SerDes carrier recovered after %u flow_s pulse(s)\n",
 +				    priv->rtk_serdes_pulse_count);
 +			priv->rtk_serdes_state = RTL826X_RTK_SERDES_IDLE;
++			priv->rtk_serdes_revalidate = 0;
 +			return 0;
 +		}
 +
@@ -282,7 +330,7 @@ Assisted-by: Codex:GPT-5.6-sol
  static int rtl826x_config_intr(struct phy_device *phydev)
 --- a/drivers/net/phy/realtek/realtek.h
 +++ b/drivers/net/phy/realtek/realtek.h
-@@ -8,8 +8,18 @@
+@@ -8,8 +8,20 @@
  #include "phy_patch.h"
  #include "phy_patch_rtl826x.h"
  
@@ -298,6 +346,8 @@ Assisted-by: Codex:GPT-5.6-sol
 +	enum rtl826x_rtk_serdes_state rtk_serdes_state;
 +	u32 rtk_serdes_pulse_count;
 +	u8 rtk_serdes_carrier_polls;
++	u8 rtk_serdes_revalidate;
++	bool rtk_serdes_pulse_stale:1;
  	bool enable_pma_low_power:1;
  	bool patch_rtk_serdes:1;
  	struct phy_device *phydev;

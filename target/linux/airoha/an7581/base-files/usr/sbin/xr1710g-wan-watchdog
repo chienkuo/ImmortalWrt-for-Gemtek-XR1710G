@@ -1,0 +1,282 @@
+#!/bin/sh
+#
+# XR1710G wan uplink watchdog (opt-in)
+#
+# Fallback recovery for the "wan carrier up but no traffic" state that can
+# follow an ONT reboot.  The RTL8261BE host SerDes only gets its tuned flow_s
+# values re-applied when the PHY driver's retry path sees a fresh copper AN
+# cycle, and leftover L2/offload state only clears when the wan port is
+# re-initialised.  Bouncing the wan port from software is the scripted
+# equivalent of re-plugging the cable, so the AP can heal itself instead of
+# waiting for a human.
+#
+# The watchdog only acts when the wan carrier has been continuously up for
+# min_link_up seconds and the directly connected gateway has been
+# unreachable for ping_grace seconds.  The gateway (the ONT) is probed, not
+# an internet host, so a dead PON side does not trigger a recovery.
+#
+# Enable with:
+#   uci set xr1710g-wan-watchdog.global.enabled=1
+#   uci commit xr1710g-wan-watchdog
+#   /etc/init.d/xr1710g-wan-watchdog restart
+#
+# Diagnostic one-shots:
+#   xr1710g-wan-watchdog -c              # probe once, no changes
+#   xr1710g-wan-watchdog -r              # bounce wan now
+#   FORCE=1 xr1710g-wan-watchdog -r      # bounce it even if it looks healthy
+#   DRY_RUN=1 xr1710g-wan-watchdog -r    # print the recovery instead
+#
+# Exit codes for -c: 0 uplink ok, 1 carrier up but gateway unreachable,
+# 2 carrier down, 3 device missing.
+
+CONFIG=xr1710g-wan-watchdog
+LOCKFILE=/var/lock/$CONFIG.lock
+
+. /lib/functions.sh
+
+log() {
+	logger -t wan-watchdog "$*"
+	[ "$VERBOSE" = 1 ] && echo "$*"
+	return 0
+}
+
+now() {
+	date +%s
+}
+
+carrier_up() {
+	[ "$(cat "/sys/class/net/$device/carrier" 2>/dev/null)" = 1 ]
+}
+
+link_ok() {
+	ping -c 1 -W 2 "$gateway" >/dev/null 2>&1
+}
+
+load_config() {
+	device=wan
+	gateway=
+	interval=5
+	min_link_up=20
+	ping_grace=60
+	verify_timeout=20
+	cooldown=300
+	max_actions=6
+	flush_fdb=1
+	restart_bridger=0
+
+	config_load "$CONFIG" 2>/dev/null
+	config_get device global device "$device"
+	config_get gateway global gateway "$gateway"
+	config_get interval global interval "$interval"
+	config_get min_link_up global min_link_up "$min_link_up"
+	config_get ping_grace global ping_grace "$ping_grace"
+	config_get verify_timeout global verify_timeout "$verify_timeout"
+	config_get cooldown global cooldown "$cooldown"
+	config_get max_actions global max_actions "$max_actions"
+	config_get_bool flush_fdb global flush_fdb "$flush_fdb"
+	config_get_bool restart_bridger global restart_bridger "$restart_bridger"
+
+	[ -n "$gateway" ] || gateway=$(uci -q get network.lan.gateway)
+	[ -n "$gateway" ] || gateway=192.168.215.1
+}
+
+wait_carrier() {
+	local waited=0
+
+	while [ "$waited" -lt 20 ]; do
+		carrier_up && return 0
+		sleep 1
+		waited=$((waited + 1))
+	done
+	return 1
+}
+
+wait_ping() {
+	local waited=0
+
+	while [ "$waited" -lt "$verify_timeout" ]; do
+		link_ok && return 0
+		sleep 1
+		waited=$((waited + 1))
+	done
+	return 1
+}
+
+recover() {
+	if [ "$FORCE" = 1 ]; then
+		log "$device: re-initialising the wan port (forced)"
+	else
+		log "$device: carrier up but $gateway unreachable, re-initialising the wan port"
+	fi
+
+	if [ "$DRY_RUN" = 1 ]; then
+		log "dry-run: bridge fdb flush dev $device"
+		log "dry-run: ip link set dev $device down && ip link set dev $device up"
+		[ "$restart_bridger" = 1 ] && log "dry-run: /etc/init.d/bridger restart"
+		return 0
+	fi
+
+	if [ "$flush_fdb" = 1 ] && command -v bridge >/dev/null 2>&1; then
+		bridge fdb flush dev "$device" 2>/dev/null
+	fi
+
+	if ! ip link set dev "$device" down; then
+		log "$device: failed to set the port down"
+		return 1
+	fi
+	sleep 2
+	if ! ip link set dev "$device" up; then
+		log "$device: failed to set the port up"
+		return 1
+	fi
+
+	if ! wait_carrier; then
+		log "$device: carrier did not come back after the re-init"
+		return 1
+	fi
+	log "$device: carrier back up after the re-init"
+
+	if [ "$restart_bridger" = 1 ] && [ -x /etc/init.d/bridger ]; then
+		/etc/init.d/bridger restart >/dev/null 2>&1
+	fi
+
+	if wait_ping; then
+		log "$device: $gateway reachable again, uplink recovered"
+		return 0
+	fi
+	log "$device: $gateway still unreachable after the re-init"
+	return 1
+}
+
+check_once() {
+	if [ ! -e "/sys/class/net/$device" ]; then
+		echo "$device: device missing"
+		return 3
+	fi
+	if ! carrier_up; then
+		echo "$device: carrier down"
+		return 2
+	fi
+	if link_ok; then
+		echo "$device: carrier up, $gateway reachable"
+		return 0
+	fi
+	echo "$device: carrier up, $gateway unreachable"
+	return 1
+}
+
+watch() {
+	local link_since fail_since last_action actions limit_logged ts
+
+	link_since=0
+	fail_since=0
+	last_action=0
+	actions=0
+	limit_logged=0
+
+	log "started (device=$device gateway=$gateway min_link_up=${min_link_up}s ping_grace=${ping_grace}s cooldown=${cooldown}s)"
+
+	while :; do
+		sleep "$interval"
+		ts=$(now)
+
+		if [ ! -e "/sys/class/net/$device" ]; then
+			link_since=0
+			fail_since=0
+			continue
+		fi
+
+		if ! carrier_up; then
+			[ "$link_since" != 0 ] && log "$device: link down"
+			link_since=0
+			fail_since=0
+			limit_logged=0
+			continue
+		fi
+
+		if [ "$link_since" = 0 ]; then
+			link_since=$ts
+			log "$device: link up, waiting for the uplink to settle"
+			continue
+		fi
+		[ $((ts - link_since)) -lt "$min_link_up" ] && continue
+
+		if link_ok; then
+			[ "$fail_since" != 0 ] && log "$device: $gateway reachable again"
+			fail_since=0
+			limit_logged=0
+			continue
+		fi
+
+		if [ "$fail_since" = 0 ]; then
+			fail_since=$ts
+			log "$device: $gateway unreachable with carrier up, watching"
+			continue
+		fi
+		[ $((ts - fail_since)) -lt "$ping_grace" ] && continue
+
+		if [ "$actions" -ge "$max_actions" ]; then
+			if [ "$limit_logged" = 0 ]; then
+				log "$device: action limit reached, leaving recovery to the PHY driver"
+				limit_logged=1
+			fi
+			fail_since=$ts
+			continue
+		fi
+
+		if [ "$last_action" != 0 ] && [ $((ts - last_action)) -lt "$cooldown" ]; then
+			continue
+		fi
+
+		actions=$((actions + 1))
+		last_action=$ts
+		recover
+		link_since=$(now)
+		fail_since=0
+		limit_logged=0
+	done
+}
+
+case "$1" in
+-c|--check)
+	load_config
+	VERBOSE=1
+	check_once
+	exit $?
+	;;
+-r|--recover)
+	load_config
+	VERBOSE=1
+	exec 9>"$LOCKFILE" 2>/dev/null
+	if ! flock -n 9; then
+		echo "another instance is running"
+		exit 0
+	fi
+	if [ ! -e "/sys/class/net/$device" ]; then
+		echo "$device: device missing"
+		exit 3
+	fi
+	if ! carrier_up; then
+		echo "$device: carrier down, nothing to recover"
+		exit 2
+	fi
+	if [ "$FORCE" != 1 ] && link_ok; then
+		echo "$device: carrier up, $gateway reachable; set FORCE=1 to bounce anyway"
+		exit 0
+	fi
+	recover
+	exit $?
+	;;
+-h|--help)
+	sed -n '2,20p' "$0"
+	exit 0
+	;;
+"")
+	load_config
+	watch
+	;;
+*)
+	echo "usage: $0 [-c|--check] [-r|--recover] [-h|--help]" >&2
+	exit 1
+	;;
+esac
