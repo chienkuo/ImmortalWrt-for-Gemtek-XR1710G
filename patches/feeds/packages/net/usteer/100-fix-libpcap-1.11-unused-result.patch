@@ -1,0 +1,20 @@
+From: chienkuo <chienkuo@users.noreply.github.com>
+Subject: [PATCH] usteer: tolerate libpcap 1.11 warn_unused_result attributes
+
+libpcap 1.11.1 marks pcap_compile(), pcap_setfilter() and pcap_loop() with
+warn_unused_result.  usteer 2026-05-19 ignores those return values in
+monitor.c; with the package's -Werror the build now fails with
+-Werror=unused-result.  Disable the unused-result warning for this build
+until the feed's usteer picks up the upstream fix.
+
+--- a/net/usteer/Makefile
++++ b/net/usteer/Makefile
+@@ -5,6 +5,8 @@ PKG_BUILD_DEPENDS:=libpcap
+ include $(INCLUDE_DIR)/package.mk
+ include $(INCLUDE_DIR)/cmake.mk
+ 
++TARGET_CFLAGS += -Wno-unused-result -Wno-error=unused-result
++
+ define Package/usteer
+   SECTION:=net
+   CATEGORY:=Network
