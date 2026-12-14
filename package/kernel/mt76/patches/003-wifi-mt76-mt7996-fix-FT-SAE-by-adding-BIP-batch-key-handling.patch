@@ -1,10 +1,18 @@
+From: fork local (rebased on mt76 2026-12-11 0b717c59)
+Subject: [PATCH] wifi: mt76: mt7996: fix FT-SAE by adding BIP batch key handling
+
+Install CCMP + BIP as a two-key batch for BIP_CMAC_128 so FT-SAE
+(802.11r with WPA3) works correctly. Rebased from the 2026-11-27
+snapshot onto 0b717c59; the key TLV layout is unchanged.
+
+---
 diff --git a/mt7996/main.c b/mt7996/main.c
-index 6d922d7a3..2d4a40b30 100644
+index 7021ab9..1786738 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -258,7 +258,7 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+@@ -289,7 +289,7 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  
- 	mt76_wcid_key_setup(&dev->mt76, &msta_link->wcid, key);
+ 	mt76_wcid_key_link_setup(&msta_link->wcid, key);
  
 -	err = mt7996_mcu_add_key(&dev->mt76, link, key,
 +	err = mt7996_mcu_add_key(&dev->mt76, link, &msta_link->bip, key,
@@ -12,10 +20,10 @@ index 6d922d7a3..2d4a40b30 100644
  				 &msta_link->wcid, cmd);
  
 diff --git a/mt7996/mcu.c b/mt7996/mcu.c
-index 3dcbfed0b..7fb9f64f4 100644
+index da097e3..7c19202 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2862,6 +2862,7 @@ void mt7996_mcu_update_sta_rec_bw(void *data, struct ieee80211_sta *sta)
+@@ -3761,6 +3761,7 @@ void mt7996_mcu_update_sta_rec_bw(void *data, struct ieee80211_sta *sta)
  static int
  mt7996_mcu_sta_key_tlv(struct mt76_dev *dev, struct mt76_wcid *wcid,
  		       struct sk_buff *skb,
@@ -23,7 +31,7 @@ index 3dcbfed0b..7fb9f64f4 100644
  		       struct ieee80211_key_conf *key,
  		       enum set_key_cmd cmd)
  {
-@@ -2888,6 +2889,34 @@ mt7996_mcu_sta_key_tlv(struct mt76_dev *dev, struct mt76_wcid *wcid,
+@@ -3787,6 +3788,34 @@ mt7996_mcu_sta_key_tlv(struct mt76_dev *dev, struct mt76_wcid *wcid,
  	if (cipher == MCU_CIPHER_NONE)
  		return -EOPNOTSUPP;
  
@@ -58,7 +66,7 @@ index 3dcbfed0b..7fb9f64f4 100644
  	sec_key->mgmt_prot = 0;
  	sec_key->cipher_id = cipher;
  	sec_key->cipher_len = sizeof(*sec_key);
-@@ -2902,6 +2931,12 @@ mt7996_mcu_sta_key_tlv(struct mt76_dev *dev, struct mt76_wcid *wcid,
+@@ -3801,6 +3830,12 @@ mt7996_mcu_sta_key_tlv(struct mt76_dev *dev, struct mt76_wcid *wcid,
  		return 0;
  	}
  
@@ -71,7 +79,7 @@ index 3dcbfed0b..7fb9f64f4 100644
  	if (sec_key->key_id != 6 && sec_key->key_id != 7)
  		return 0;
  
-@@ -2930,6 +2965,7 @@ mt7996_mcu_sta_key_tlv(struct mt76_dev *dev, struct mt76_wcid *wcid,
+@@ -3829,6 +3864,7 @@ mt7996_mcu_sta_key_tlv(struct mt76_dev *dev, struct mt76_wcid *wcid,
  }
  
  int mt7996_mcu_add_key(struct mt76_dev *dev, struct mt7996_vif_link *link,
@@ -79,7 +87,7 @@ index 3dcbfed0b..7fb9f64f4 100644
  		       struct ieee80211_key_conf *key, int mcu_cmd,
  		       struct mt76_wcid *wcid, enum set_key_cmd cmd)
  {
-@@ -2941,7 +2977,7 @@ int mt7996_mcu_add_key(struct mt76_dev *dev, struct mt7996_vif_link *link,
+@@ -3840,7 +3876,7 @@ int mt7996_mcu_add_key(struct mt76_dev *dev, struct mt7996_vif_link *link,
  	if (IS_ERR(skb))
  		return PTR_ERR(skb);
  
@@ -89,10 +97,10 @@ index 3dcbfed0b..7fb9f64f4 100644
  		dev_kfree_skb(skb);
  		return ret;
 diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
-index 0dc4198fc..4f73ddf5d 100644
+index 2fff7c6..4e32757 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -914,6 +914,7 @@ int mt7996_init_debugfs(struct mt7996_dev *dev);
+@@ -1066,6 +1066,7 @@ int mt7996_init_debugfs(struct mt7996_dev *dev);
  void mt7996_debugfs_rx_fw_monitor(struct mt7996_dev *dev, const void *data, int len);
  bool mt7996_debugfs_rx_log(struct mt7996_dev *dev, const void *data, int len);
  int mt7996_mcu_add_key(struct mt76_dev *dev, struct mt7996_vif_link *link,

@@ -14,26 +14,26 @@ the NPU descriptor uses a different metadata layout.
 
 Signed-off-by: naoki66 <naoki66@qq.com>
 ---
- mt7996/mac.c | 8 ++++++++
- 1 file changed, 8 insertions(+)
-
 diff --git a/mt7996/mac.c b/mt7996/mac.c
+index a309f0a..e7150a6 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -681,6 +681,14 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
+@@ -727,8 +727,17 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
  		status->flag |= RX_FLAG_8023;
  		mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
  				     *info);
-+		if (msta && msta->vif &&
-+		    mt76_queue_is_npu_rx(&dev->mt76.q_rx[q])) {
-+			struct ieee80211_vif *vif;
+-		if (mt76_queue_is_npu_rx(&dev->mt76.q_rx[q]))
++		if (mt76_queue_is_npu_rx(&dev->mt76.q_rx[q])) {
++			if (msta && msta->vif) {
++				struct ieee80211_vif *vif;
 +
-+			vif = container_of((void *)msta->vif,
-+					   struct ieee80211_vif, drv_priv);
-+			skb->dev = ieee80211_vif_to_wdev(vif)->netdev;
++				vif = container_of((void *)msta->vif,
++						   struct ieee80211_vif,
++						   drv_priv);
++				skb->dev = ieee80211_vif_to_wdev(vif)->netdev;
++			}
+ 			mt76_npu_check_ppe(&dev->mt76, skb, *info);
 +		}
- 		mt76_npu_check_ppe(&dev->mt76, skb, *info);
  	}
  
--- 
-2.51.0
+ 	if (rxv && !(status->flag & RX_FLAG_8023)) {

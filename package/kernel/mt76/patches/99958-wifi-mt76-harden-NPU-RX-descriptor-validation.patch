@@ -1,0 +1,58 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: harden NPU RX descriptor validation
+
+Validate descriptor packet counts and fragment lengths before touching skb state. Drop malformed descriptors so a corrupt NPU cannot overrun RX buffers or stall the ring.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Assisted-by: Codex:GPT-5.6-sol
+---
+diff --git a/npu.c b/npu.c
+index 4ef9a22..822d133 100644
+--- a/npu.c
++++ b/npu.c
+@@ -76,6 +76,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 	enum mt76_rxq_id qid = napi - dev->napi;
+ 	struct mt76_queue *q = &dev->q_rx[qid];
+ 	struct airoha_npu_rx_dma_desc *desc = (void *)q->desc;
++	int max_len = q->buf_size - SKB_DATA_ALIGN(sizeof(struct skb_shared_info));
+ 	int nframes = q->pending;
+ 	u32 info = 0;
+ 
+@@ -96,7 +97,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 
+ 		dma_rmb();
+ 		len = FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl);
+-		info = desc[q->tail].info;
++		info = READ_ONCE(desc[q->tail].info);
+ 		if (nframes == q->pending && !nframes) {
+ 			nframes = FIELD_GET(NPU_RX_DMA_PKT_COUNT_MASK, info);
+ 			nframes = max_t(int, nframes, 1);
+@@ -106,6 +107,19 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 					e->dma_len[0],
+ 					page_pool_get_dma_dir(q->page_pool));
+ 
++		if (max_len <= 0 || !len || len > max_len) {
++			dev_warn_ratelimited(dev->dev,
++					     "invalid NPU RX fragment length %d (max %d)\n",
++					     len, max_len);
++			mt76_put_page_pool_buf(e->buf, false);
++			dev_kfree_skb(q->rx_head);
++			q->rx_head = NULL;
++			q->pending = 0;
++			q->tail = (q->tail + 1) % q->ndesc;
++			q->queued--;
++			return -EINVAL;
++		}
++
+ 		if (!q->rx_head) {
+ 			q->rx_head = napi_build_skb(e->buf, q->buf_size);
+ 			if (!q->rx_head)
+@@ -123,6 +137,8 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 				skb_add_rx_frag(q->rx_head, nr_frags, page,
+ 						e->buf - page_address(page),
+ 						len, q->buf_size);
++			else
++				mt76_put_page_pool_buf(e->buf, false);
+ 		}
+ 
+ 		q->tail = (q->tail + 1) % q->ndesc;

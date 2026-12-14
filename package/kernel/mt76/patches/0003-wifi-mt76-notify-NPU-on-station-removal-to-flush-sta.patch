@@ -20,14 +20,48 @@ and routing decisions.
 
 Signed-off-by: Ryan Chen <rchen14b@gmail.com>
 ---
- mt76.h        |  6 ++++++
- mt7996/main.c |  2 ++
- npu.c         | 16 ++++++++++++++++
- 3 files changed, 24 insertions(+)
-
+diff --git a/mt76.h b/mt76.h
+index dbea4db..65c1ef4 100644
+--- a/mt76.h
++++ b/mt76.h
+@@ -1824,6 +1824,7 @@ int mt76_npu_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ int mt76_npu_send_txrx_addr(struct mt76_dev *dev, int ifindex,
+ 			    u32 direction, u32 i_count_addr,
+ 			    u32 o_status_addr, u32 o_count_addr);
++void mt76_npu_del_sta(struct mt76_dev *dev, int band_idx, u16 wcid_idx);
+ #else
+ static inline void mt76_npu_check_ppe(struct mt76_dev *dev,
+ 				      struct sk_buff *skb, u32 info)
+@@ -1889,6 +1890,11 @@ static inline int mt76_npu_send_txrx_addr(struct mt76_dev *dev, int ifindex,
+ {
+ 	return -EOPNOTSUPP;
+ }
++
++static inline void mt76_npu_del_sta(struct mt76_dev *dev, int band_idx,
++				    u16 wcid_idx)
++{
++}
+ #endif /* CONFIG_MT76_NPU */
+ 
+ static inline bool mt76_npu_device_active(struct mt76_dev *dev)
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 7021ab9..2cfb2b4 100644
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1537,6 +1537,8 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
+ 	mt76_wcid_cleanup(&dev->mt76, &msta_link->wcid);
+ 
+ 	if (msta_link->wcid.link_valid) {
++		mt76_npu_del_sta(&dev->mt76, msta_link->wcid.phy_idx,
++				 msta_link->wcid.idx);
+ 		mt7996_sta_deflink_release(dev, sta, link_id);
+ 		msta_link->wcid.link_valid = false;
+ 		/* the firmware keeps the link pair of its last MLD setup */
+diff --git a/npu.c b/npu.c
+index 52e9110..3da2c6d 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -141,6 +141,22 @@ out:
+@@ -165,6 +165,22 @@ out:
  }
  EXPORT_SYMBOL_GPL(mt76_npu_check_ppe);
  
@@ -50,37 +84,3 @@ Signed-off-by: Ryan Chen <rchen14b@gmail.com>
  static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
  {
  	struct mt76_dev *dev = mt76_priv(napi->dev);
---- a/mt76.h
-+++ b/mt76.h
-@@ -1682,6 +1682,7 @@ int mt76_npu_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
- int mt76_npu_send_txrx_addr(struct mt76_dev *dev, int ifindex,
- 			    u32 direction, u32 i_count_addr,
- 			    u32 o_status_addr, u32 o_count_addr);
-+void mt76_npu_del_sta(struct mt76_dev *dev, int band_idx, u16 wcid_idx);
- #else
- static inline void mt76_npu_check_ppe(struct mt76_dev *dev,
- 				      struct sk_buff *skb, u32 info)
-@@ -1747,7 +1748,12 @@ static inline int mt76_npu_send_txrx_addr(struct mt76_dev *dev, int ifindex,
- {
- 	return -EOPNOTSUPP;
- }
-+
-+static inline void mt76_npu_del_sta(struct mt76_dev *dev, int band_idx,
-+				    u16 wcid_idx)
-+{
-+}
- #endif /* CONFIG_MT76_NPU */
- 
- static inline bool mt76_npu_device_active(struct mt76_dev *dev)
- {
---- a/mt7996/main.c
-+++ b/mt7996/main.c
-@@ -1459,6 +1459,8 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
- 	mt76_wcid_cleanup(&dev->mt76, &msta_link->wcid);
- 
- 	if (msta_link->wcid.link_valid) {
-+		mt76_npu_del_sta(&dev->mt76, msta_link->wcid.phy_idx,
-+				 msta_link->wcid.idx);
- 		mt7996_sta_deflink_release(dev, sta, link_id);
- 		msta_link->wcid.link_valid = false;
- 	}
