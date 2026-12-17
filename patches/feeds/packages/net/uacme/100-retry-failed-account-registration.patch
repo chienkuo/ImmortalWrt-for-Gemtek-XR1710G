@@ -1,0 +1,67 @@
+--- a/net/uacme/Makefile
++++ b/net/uacme/Makefile
+@@ -9,7 +9,7 @@
+ 
+ PKG_NAME:=uacme
+ PKG_VERSION:=1.8.1
+-PKG_RELEASE:=4
++PKG_RELEASE:=5
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://codeload.github.com/ndilieto/uacme/tar.gz/upstream/$(PKG_VERSION)?
+--- a/net/uacme/files/hook.sh
++++ b/net/uacme/files/hook.sh
+@@ -45,7 +45,7 @@
+ #expand acme server short alias
+ case $acme_server in
+ 				letsencrypt)
+-					unset acme_server
++					acme_server=
+ 					;;
+ 				letsencrypt_test)
+ 					acme_server=https://acme-staging-v02.api.letsencrypt.org/directory
+@@ -65,22 +65,21 @@
+ 
+ case $1 in
+ get)
+-	#uacme doesn't save account per ca nor it make new account when not registered
+-	#while server doesn't care, we record which CAs we have account to reduce noise
+-	#using staging var for default letsencrypts.
+-	if grep -q "^${acme_server:-$staging}$" $state_dir/accounts; then
+-		:
+-	else
+-		#not found
++	account=${acme_server:-$staging}
++	pending_account=
++	if [ ! -f "$state_dir/accounts" ] || ! grep -Fqx "$account" "$state_dir/accounts"; then
++		set -- new "$account_email" -t EC -y --confdir "$state_dir"
+ 		if [ "$acme_server" ]; then
+-				$ACME new $account_email -t EC -y --confdir "$state_dir" -a $acme_server
+-				echo $acme_server >> $state_dir/accounts
++			set -- "$@" -a "$acme_server"
+ 		elif [ "$staging" = 1 ]; then
+-			$ACME new $account_email -t EC -y --confdir "$state_dir" -s
+-			echo $staging >> $state_dir/accounts
++			set -- "$@" -s
++		fi
++		if "$ACME" "$@"; then
++			printf '%s\n' "$account" >> "$state_dir/accounts"
+ 		else
+-			$ACME new $account_email -t EC -y --confdir "$state_dir"
+-			echo $staging >> $state_dir/accounts
++			# "new" also fails for an existing account. Only a successful
++			# issuance confirms it; otherwise retry registration next time.
++			pending_account=$account
+ 		fi
+ 	fi
+ 	set --
+@@ -190,6 +189,9 @@
+ 
+ 	case $status in
+ 	0)
++		if [ -n "$pending_account" ]; then
++			printf '%s\n' "$pending_account" >> "$state_dir/accounts"
++		fi
+ 		link_certs "$domain_dir" "$main_domain"
+ 		if [ "$is_renew" = 1 ]; then
+ 			$NOTIFY renewed
