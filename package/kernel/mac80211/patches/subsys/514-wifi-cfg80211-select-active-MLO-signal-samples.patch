@@ -1,0 +1,101 @@
+Subject: [PATCH] wifi: cfg80211: report signal from active MLO links
+
+mac80211 can mark the current and average signal of an unused MLO
+link as filled with zero. Taking the maximum then masks a real dBm
+reading on another link. Comparing the average to an initial zero
+also discards every negative reading.
+
+Select current and average samples independently in the common dBm
+output path for MLO stations. Prefer the most recently active link,
+break ties by signal and fall back to a valid station sample. Leave
+per-link data, non-MLO stations and other signal scales untouched.
+---
+diff --git a/net/wireless/nl80211.c b/net/wireless/nl80211.c
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -8105,6 +8105,42 @@
+ 	return -EMSGSIZE;
+ }
+ 
++/* In dBm reports, an unused link can have a filled but zero sample.
++ * Pick each field independently, as not all links report an average.
++ */
++static int nl80211_put_mld_signal(struct sk_buff *msg,
++				  const struct station_info *sinfo,
++				  enum nl80211_sta_info field)
++{
++	bool avg = field == NL80211_STA_INFO_SIGNAL_AVG;
++	u32 best_age = U32_MAX;
++	s8 best = 0;
++	int link_id;
++
++	for_each_valid_link(sinfo, link_id) {
++		const struct link_station_info *link = sinfo->links[link_id];
++		u32 age = U32_MAX;
++		s8 sample;
++
++		if (!link || !(link->filled & BIT_ULL(field)))
++			continue;
++
++		sample = avg ? link->signal_avg : link->signal;
++		if (link->filled & BIT_ULL(NL80211_STA_INFO_INACTIVE_TIME))
++			age = link->inactive_time;
++		if (sample && (!best || age < best_age ||
++			       (age == best_age && sample > best))) {
++			best = sample;
++			best_age = age;
++		}
++	}
++
++	if (!best && (sinfo->filled & BIT_ULL(field)))
++		best = avg ? sinfo->signal_avg : sinfo->signal;
++
++	return best ? nla_put_u8(msg, field, best) : 0;
++}
++
+ static int nl80211_put_sta_info_common(struct sk_buff *msg,
+ 				       struct cfg80211_registered_device *rdev,
+ 				       struct station_info *sinfo)
+@@ -8156,6 +8192,12 @@
+ 
+ 	switch (rdev->wiphy.signal_type) {
+ 	case CFG80211_SIGNAL_TYPE_MBM:
++		if (sinfo->valid_links) {
++			if (nl80211_put_mld_signal(msg, sinfo, NL80211_STA_INFO_SIGNAL) ||
++			    nl80211_put_mld_signal(msg, sinfo, NL80211_STA_INFO_SIGNAL_AVG))
++				goto nla_put_failure;
++			break;
++		}
+ 		PUT_SINFO(SIGNAL, signal, u8);
+ 		PUT_SINFO(SIGNAL_AVG, signal_avg, u8);
+ 		break;
+@@ -8367,8 +8409,6 @@
+ 	u32 link_inactive_time;
+ 	u32 txrate_inactive_time = U32_MAX, rxrate_inactive_time = U32_MAX;
+ 
+-	sinfo->signal = -99;
+-
+ 	for_each_valid_link(sinfo, link_id) {
+ 		link_sinfo = sinfo->links[link_id];
+ 		if (!link_sinfo)
+@@ -8449,20 +8489,6 @@
+ 		    BIT_ULL(NL80211_STA_INFO_BEACON_RX)) {
+ 			sinfo->rx_beacon += link_sinfo->rx_beacon;
+ 			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_BEACON_RX);
+-		}
+-
+-		/* Update MLO signal, signal_avg as best among links */
+-		if ((link_sinfo->filled & BIT_ULL(NL80211_STA_INFO_SIGNAL)) &&
+-		    link_sinfo->signal > sinfo->signal) {
+-			sinfo->signal = link_sinfo->signal;
+-			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
+-		}
+-
+-		if ((link_sinfo->filled &
+-			BIT_ULL(NL80211_STA_INFO_SIGNAL_AVG)) &&
+-		    link_sinfo->signal_avg > sinfo->signal_avg) {
+-			sinfo->signal_avg = link_sinfo->signal_avg;
+-			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL_AVG);
+ 		}
+ 
+ 		/* Update MLO inactive_time, bss_param based on least
