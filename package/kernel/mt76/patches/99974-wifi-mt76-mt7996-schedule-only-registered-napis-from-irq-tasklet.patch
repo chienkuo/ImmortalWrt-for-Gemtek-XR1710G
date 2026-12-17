@@ -1,0 +1,46 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: schedule only registered NAPIs from the IRQ tasklet
+
+NPU-owned RRO and TXFREE rings do not register a host NAPI poller (see
+our 99954), but the band RX IRQ masks added by 99953 can still deliver
+their bits to the tasklet. Guard the tasklet's napi_schedule() calls with
+napi[i].dev so an interrupt for an NPU-owned ring cannot schedule an
+uninitialised NAPI.
+
+This is the mmio.c tasklet guard hunk of DictXiong 99990 that our 99954
+deliberately left out when it skipped the NPU RRO rebuild series; the
+dma_reset hunk of 99990 remains unported for the same reason.
+---
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+index e34164e..5e91565 100644
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -754,13 +754,16 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
+ 		mtk_wed_device_irq_set_mask(wed_hif2, 0);
+ 		intr1 = mtk_wed_device_irq_get(wed_hif2,
+ 					       dev->mt76.mmio.irqmask);
+-		if (intr1 & MT_INT_RX_TXFREE_EXT)
++		if ((intr1 & MT_INT_RX_TXFREE_EXT) &&
++		    dev->mt76.napi[MT_RXQ_TXFREE_BAND2].dev)
+ 			napi_schedule(&dev->mt76.napi[MT_RXQ_TXFREE_BAND2]);
+ 
+-		if (intr1 & MT_INT_RX_DONE_BAND2_EXT)
++		if ((intr1 & MT_INT_RX_DONE_BAND2_EXT) &&
++		    dev->mt76.napi[MT_RXQ_BAND2].dev)
+ 			napi_schedule(&dev->mt76.napi[MT_RXQ_BAND2]);
+ 
+-		if (intr1 & MT_INT_RX_TXFREE_BAND1_EXT)
++		if ((intr1 & MT_INT_RX_TXFREE_BAND1_EXT) &&
++		    dev->mt76.napi[MT_RXQ_BAND1_WA].dev)
+ 			napi_schedule(&dev->mt76.napi[MT_RXQ_BAND1_WA]);
+ 	}
+ 
+@@ -795,7 +798,7 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
+ 		napi_schedule(&dev->mt76.tx_napi);
+ 
+ 	for (i = 0; i < __MT_RXQ_MAX; i++) {
+-		if ((intr & MT_INT_RX(i)))
++		if ((intr & MT_INT_RX(i)) && dev->mt76.napi[i].dev)
+ 			napi_schedule(&dev->mt76.napi[i]);
+ 	}
+ 

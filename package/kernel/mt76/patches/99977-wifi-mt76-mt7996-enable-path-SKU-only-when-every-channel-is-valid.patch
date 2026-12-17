@@ -1,0 +1,36 @@
+From: Codex <codex@openai.com>
+Subject: [PATCH] wifi: mt7996: enable path SKU only when every channel is valid
+
+Our 0b717c59 tree enables the per-path SKU table as soon as one channel
+has complete path limits (sku_path_en starts false and is ORed per
+channel). DictXiong 999zz enables it only when every channel of every
+band has a validated complete path-limit table (starts true and is ANDed),
+so a partial devicetree can never make the driver upload an incomplete
+path table to firmware.
+
+Take the validation gating only; the rest of the per-path SKU ABI
+(494-byte layout, mt7996_has_power_path_limits, backoff power control,
+mt7996_config re-upload) is already in 0b717c59.
+---
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 0f6ca63..81fb001 100644
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -375,7 +375,7 @@ static void __mt7996_init_txpower(struct mt7996_phy *phy,
+ 		struct ieee80211_channel *chan = &sband->channels[i];
+ 		int target_power = mt7996_eeprom_get_target_power(dev, chan);
+ 
+-		phy->sku_path_en |= mt7996_has_power_path_limits(phy->mt76, chan);
++		phy->sku_path_en &= mt7996_has_power_path_limits(phy->mt76, chan);
+ 
+ 		target_power += pwr_delta;
+ 		target_power = mt76_get_rate_power_limits(phy->mt76, chan,
+@@ -396,7 +396,7 @@ void mt7996_init_txpower(struct mt7996_phy *phy)
+ 	if (!phy)
+ 		return;
+ 
+-	phy->sku_path_en = false;
++	phy->sku_path_en = true;
+ 
+ 	if (phy->mt76->cap.has_2ghz)
+ 		__mt7996_init_txpower(phy, &phy->mt76->sband_2g.sband);

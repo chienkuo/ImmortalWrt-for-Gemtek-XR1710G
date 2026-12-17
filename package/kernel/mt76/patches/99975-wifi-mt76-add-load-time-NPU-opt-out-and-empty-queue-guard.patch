@@ -1,0 +1,50 @@
+From: XR1710G local firmware work
+Subject: [PATCH] wifi: mt76: add load-time NPU opt-out and guard empty NPU queues
+
+Keep the load-time npu_enable module parameter so NPU offload can be
+disabled for diagnosis without touching the DTS. Also skip the NPU RX
+queue cleanup when no descriptors were allocated (failed init path).
+
+This is the missing part of DictXiong 130/131 for this tree: the
+mt7996_npu_hw_init() guard from 131 is already present in 0b717c59. The
+XR1710G npu_tx_band_map from 130 is intentionally not ported; our
+20261214 adoption dropped the old 9998 single-map workaround and moved
+back to the standard dual-HIF NPU path.
+---
+diff --git a/npu.c b/npu.c
+index 7a2a1e1..1d878ac 100644
+--- a/npu.c
++++ b/npu.c
+@@ -16,6 +16,10 @@
+ 				 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
+ #define MT76_NPU_TX_RESERVED_DESC	5
+ 
++static bool npu_enable = true;
++module_param(npu_enable, bool, 0444);
++MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only)");
++
+ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+ {
+ 	int nframes = 0;
+@@ -52,6 +56,9 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+ 
+ void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+ {
++	if (!q->ndesc)
++		return;
++
+ 	spin_lock_bh(&q->lock);
+ 	while (q->queued > 0) {
+ 		struct mt76_queue_entry *e = &q->entry[q->tail];
+@@ -528,6 +535,11 @@ int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type)
+ 	struct airoha_npu *npu;
+ 	int err = 0;
+ 
++	if (!npu_enable) {
++		dev_info(dev->dev, "Airoha NPU WLAN offload disabled by module parameter\n");
++		return 0;
++	}
++
+ 	mutex_lock(&dev->mutex);
+ 
+ 	npu = airoha_npu_get(dev->dev);
