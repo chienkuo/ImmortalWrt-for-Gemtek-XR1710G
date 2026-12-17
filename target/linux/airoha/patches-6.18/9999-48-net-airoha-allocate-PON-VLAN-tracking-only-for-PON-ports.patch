@@ -1,0 +1,58 @@
+Subject: [PATCH] net: airoha: allocate PON VLAN tracking only for PON ports
+
+AN7581 also ships with a copper GDM2. Query the active device tree before
+publishing the PPE so that these boards skip the PON VLAN bitmap and the
+optional offload path. Native PON ports remain eligible independently of
+the legacy compatibility API.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -3183,6 +3183,39 @@
+ 	kvfree(slots);
+ }
+ 
++/*
++ * PPE setup precedes GDM registration and NAPI. Match the port layout
++ * used by airoha_alloc_gdm_port(), including its legacy direct MAC node.
++ * Explicit eth-port children suppress that fallback even when disabled.
++ */
++static bool airoha_ppe_has_pon_data_path(struct airoha_eth *eth)
++{
++	for_each_available_child_of_node_scoped(eth->dev->of_node, mac) {
++		bool has_ports = false;
++		u32 id;
++
++		if (!of_device_is_compatible(mac, "airoha,eth-mac") ||
++		    of_property_read_u32(mac, "reg", &id) ||
++		    id != AIROHA_GDM2_IDX)
++			continue;
++
++		for_each_child_of_node_scoped(mac, port) {
++			if (!of_device_is_compatible(port, "airoha,eth-port"))
++				continue;
++
++			has_ports = true;
++			if (of_device_is_available(port) &&
++			    of_property_read_bool(port, "airoha,pon-data-path"))
++				return true;
++		}
++
++		return !has_ports &&
++		       of_property_read_bool(mac, "airoha,pon-data-path");
++	}
++
++	return false;
++}
++
+ int airoha_ppe_init(struct airoha_eth *eth)
+ {
+ 	int foe_size, err, ppe_num_stats_entries;
+@@ -3219,7 +3252,7 @@
+ 
+ 	INIT_DELAYED_WORK(&ppe->bridge_retire_work, airoha_ppe_retire_bridge_sram);
+ 	ppe->bridge_nb.notifier_call = airoha_ppe_bridge_path_event;
+-	if (airoha_is_7581(eth))
++	if (airoha_is_7581(eth) && airoha_ppe_has_pon_data_path(eth))
+ 		ppe->pon_vlan_flows = devm_bitmap_zalloc(eth->dev, ppe_num_entries,
+ 							 GFP_KERNEL);
+ 	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);

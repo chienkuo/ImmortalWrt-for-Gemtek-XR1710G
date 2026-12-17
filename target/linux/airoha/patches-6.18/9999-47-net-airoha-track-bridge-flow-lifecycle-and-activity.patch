@@ -1,0 +1,402 @@
+Subject: [PATCH] net: airoha: track bridge port lifecycle and source activity
+
+Extend the existing station-path slots with the ingress bridge, VID and
+ports. Query only bound source activity at FDB expiry. Keep ordinary TC
+ownership separate from direct fallback retirement and from the L2
+parent's child list. Use the same generation, bitmap and SRAM retirement
+queue for station path changes, MAC moves, deletions and port events.
+
+This file was generated entirely by AI.
+It has not been reviewed line by line by a human.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -776,6 +776,8 @@
+ 	unsigned long *bridge_retire;
+ 	struct delayed_work bridge_retire_work;
+ 	struct notifier_block bridge_nb;
++	struct notifier_block bridge_fdb_nb;
++	struct notifier_block bridge_netdev_nb;
+ 	u32 bridge_generation;
+ 	bool bridge_stopping;
+ 
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -21,6 +21,7 @@
+ #include <linux/netfilter_bridge.h>
+ #include <net/pkt_cls.h>
+ #include <net/route.h>
++#include <net/switchdev.h>
+ 
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
+@@ -36,6 +37,11 @@
+ 	u64 source;
+ 	u64 dest;
+ 	struct airoha_flow_table_entry *child;
++	int bridge_ifindex;
++	int ingress_ifindex;
++	int egress_ifindex;
++	u16 vid;
++	bool tc; /* Ordinary TC flow, only source activity is tracked here. */
+ };
+ 
+ /* Flow rate, in packets per second, above which the PPE promotes an
+@@ -1666,9 +1672,158 @@
+ 			 airoha_ppe_get_total_num_entries(ppe)) {
+ 		const struct airoha_bridge_slot *slot = &ppe->bridge_slots[hash];
+ 
+-		if (slot->net_cookie == net_cookie &&
+-		    (slot->source == addr || slot->dest == addr))
++		if (slot->net_cookie != net_cookie ||
++		    (slot->source != addr && slot->dest != addr))
++			continue;
++
++		if (slot->tc)
++			airoha_ppe_forget_bridge_slot(ppe, hash);
++		else
+ 			airoha_ppe_retire_bridge_slot(ppe, hash);
++	}
++	spin_unlock_bh(&ppe_lock);
++
++	return NOTIFY_DONE;
++}
++
++static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1);
++
++/* FDB and port events invalidate direct fallback flows. Ordinary TC
++ * entries retain their own teardown, as do the children of L2 rules.
++ * Keep children linked for their parent and station-path notifications.
++ */
++static void airoha_ppe_bridge_path_lost(struct airoha_ppe *ppe, u32 hash)
++{
++	struct airoha_bridge_slot *slot = &ppe->bridge_slots[hash];
++
++	if (slot->child)
++		slot->bridge_ifindex = 0;
++	else if (slot->tc)
++		airoha_ppe_forget_bridge_slot(ppe, hash);
++	else
++		airoha_ppe_retire_bridge_slot(ppe, hash);
++}
++
++static void
++airoha_ppe_bridge_activity(struct airoha_ppe *ppe, u32 hash,
++			   struct switchdev_notifier_fdb_activity_info *info)
++{
++	struct airoha_foe_entry *hwe;
++	unsigned long last_used;
++	u32 ib1;
++	int idle;
++
++	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
++	if (!hwe)
++		return;
++	ib1 = READ_ONCE(hwe->ib1);
++	if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1) != AIROHA_FOE_STATE_BIND)
++		return;
++
++	idle = airoha_ppe_get_entry_idle_time(ppe, ib1);
++	last_used = jiffies - (unsigned long)idle * HZ;
++	if (time_after(last_used, info->last_used))
++		info->last_used = last_used;
++}
++
++static int airoha_ppe_bridge_fdb_event(struct notifier_block *nb,
++				       unsigned long event, void *ptr)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe, bridge_fdb_nb);
++	struct switchdev_notifier_fdb_activity_info *activity = NULL;
++	const struct switchdev_notifier_fdb_info *fdb = ptr;
++	const struct switchdev_notifier_info *info = ptr;
++	struct net_device *dev = info->dev;
++	struct net_device *master;
++	unsigned long hash;
++	u64 addr;
++	u16 vid;
++
++	switch (event) {
++	case SWITCHDEV_FDB_GET_LAST_USED:
++		activity = ptr;
++		addr = ether_addr_to_u64(activity->addr);
++		vid = activity->vid;
++		break;
++	case SWITCHDEV_FDB_ADD_TO_DEVICE:
++	case SWITCHDEV_FDB_DEL_TO_DEVICE:
++		if (!fdb->addr || fdb->is_local)
++			return NOTIFY_DONE;
++		addr = ether_addr_to_u64(fdb->addr);
++		vid = fdb->vid;
++		break;
++	default:
++		return NOTIFY_DONE;
++	}
++
++	rcu_read_lock();
++	master = netdev_master_upper_dev_get_rcu(dev);
++	if (!master || !netif_is_bridge_master(master))
++		goto unlock;
++
++	spin_lock_bh(&ppe_lock);
++	if (!activity)
++		WRITE_ONCE(ppe->bridge_generation, ppe->bridge_generation + 1);
++	for_each_set_bit(hash, ppe->bridge_bound,
++			 airoha_ppe_get_total_num_entries(ppe)) {
++		const struct airoha_bridge_slot *slot = &ppe->bridge_slots[hash];
++
++		if (slot->net_cookie != dev_net(dev)->net_cookie ||
++		    slot->bridge_ifindex != master->ifindex || slot->vid != vid)
++			continue;
++
++		/* Traffic to a silent destination cannot prove its activity. */
++		if (activity) {
++			if (slot->ingress_ifindex == dev->ifindex && slot->source == addr)
++				airoha_ppe_bridge_activity(ppe, hash, activity);
++			continue;
++		}
++
++		/* A same-port ADD leaves the validated path intact. */
++		if ((slot->source == addr &&
++		     (event == SWITCHDEV_FDB_DEL_TO_DEVICE ||
++		      slot->ingress_ifindex != dev->ifindex)) ||
++		    (slot->dest == addr &&
++		     (event == SWITCHDEV_FDB_DEL_TO_DEVICE ||
++		      slot->egress_ifindex != dev->ifindex)))
++			airoha_ppe_bridge_path_lost(ppe, hash);
++	}
++	spin_unlock_bh(&ppe_lock);
++unlock:
++	rcu_read_unlock();
++	return NOTIFY_DONE;
++}
++
++static int airoha_ppe_bridge_netdev_event(struct notifier_block *nb,
++					  unsigned long event, void *ptr)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe, bridge_netdev_nb);
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++	unsigned long hash;
++
++	switch (event) {
++	case NETDEV_DOWN:
++	case NETDEV_UNREGISTER:
++	case NETDEV_CHANGE:
++	case NETDEV_CHANGEADDR:
++	case NETDEV_CHANGEUPPER:
++		break;
++	default:
++		return NOTIFY_DONE;
++	}
++
++	spin_lock_bh(&ppe_lock);
++	WRITE_ONCE(ppe->bridge_generation, ppe->bridge_generation + 1);
++	for_each_set_bit(hash, ppe->bridge_bound,
++			 airoha_ppe_get_total_num_entries(ppe)) {
++		const struct airoha_bridge_slot *slot = &ppe->bridge_slots[hash];
++
++		if (!slot->bridge_ifindex || slot->net_cookie != dev_net(dev)->net_cookie)
++			continue;
++		if (slot->bridge_ifindex == dev->ifindex ||
++		    slot->ingress_ifindex == dev->ifindex ||
++		    slot->egress_ifindex == dev->ifindex)
++			airoha_ppe_bridge_path_lost(ppe, hash);
+ 	}
+ 	spin_unlock_bh(&ppe_lock);
+ 
+@@ -1811,16 +1966,25 @@
+ 	return ERR_PTR(-ETIMEDOUT);
+ }
+ 
++static void airoha_ppe_track_bridge_slot(struct airoha_ppe *ppe, u32 hash,
++					 const struct airoha_bridge_slot *slot)
++{
++	lockdep_assert_held(&ppe_lock);
++
++	ppe->bridge_slots[hash] = *slot;
++	__set_bit(hash, ppe->bridge_bound);
++}
++
+ static int
+ airoha_ppe_foe_commit_subflow(struct airoha_ppe *ppe,
+ 			      const struct airoha_foe_entry *bridge,
+ 			      struct airoha_flow_table_entry *parent,
+-			      struct sk_buff *skb, u32 hash, bool rx_wlan)
++			      struct airoha_bridge_slot *slot,
++			      u32 hash, bool rx_wlan)
+ {
+ 	u32 mask = AIROHA_FOE_IB1_BIND_PACKET_TYPE | AIROHA_FOE_IB1_BIND_UDP;
+ 	struct airoha_foe_entry *hwe_p, hwe;
+ 	struct airoha_flow_table_entry *child = NULL;
+-	const struct ethhdr *eh = eth_hdr(skb);
+ 	int type, err;
+ 
+ 	hwe_p = airoha_ppe_foe_get_entry_locked(ppe, hash);
+@@ -1874,13 +2038,8 @@
+ 		return err;
+ 	}
+ 
+-	ppe->bridge_slots[hash] = (struct airoha_bridge_slot) {
+-		.net_cookie = dev_net(skb->dev)->net_cookie,
+-		.source = ether_addr_to_u64(eh->h_source),
+-		.dest = ether_addr_to_u64(eh->h_dest),
+-		.child = child,
+-	};
+-	__set_bit(hash, ppe->bridge_bound);
++	slot->child = child;
++	airoha_ppe_track_bridge_slot(ppe, hash, slot);
+ 	if (child) {
+ 		hlist_add_head(&child->l2_subflow_node, &parent->l2_flows);
+ 		child->type = FLOW_TYPE_L2_SUBFLOW;
+@@ -1975,7 +2134,8 @@
+ 				      struct sk_buff *skb,
+ 				      struct airoha_foe_entry *hwe,
+ 				      struct airoha_flow_data *data,
+-				      struct net_device **pon_egress)
++				      struct net_device **pon_egress,
++				      struct airoha_bridge_slot *slot)
+ {
+ 	struct net_device_path_stack stack;
+ 	struct net_device_path_ctx ctx = {};
+@@ -1985,15 +2145,19 @@
+ 	u16 vid, proto;
+ 	int err, i;
+ 
++	if (!skb->dev)
++		return false;
++
++	/* L2 parents need station invalidation even without an FDB path. */
++	slot->net_cookie = dev_net(skb->dev)->net_cookie;
++	slot->source = ether_addr_to_u64(eh->h_source);
++	slot->dest = ether_addr_to_u64(eh->h_dest);
+ 	if (!is_valid_ether_addr(eh->h_source) ||
+ 	    !is_valid_ether_addr(eh->h_dest))
+ 		return false;
+ 
+ 	ether_addr_copy(data->eth.h_dest, eh->h_dest);
+ 	ether_addr_copy(data->eth.h_source, eh->h_source);
+-
+-	if (!skb->dev)
+-		return false;
+ 
+ 	/* Resolve the FDB in the packet's VLAN. A trunk port PVID describes
+ 	 * untagged traffic only and must not replace an skb hardware VLAN tag.
+@@ -2038,6 +2202,8 @@
+ 		ctx.num_vlans = 1;
+ 	}
+ 
++	/* The path lookup can replace or consume the ingress VLAN tag. */
++	slot->vid = ctx.num_vlans ? ctx.vlan[0].id : 0;
+ 	ether_addr_copy(ctx.daddr, eh->h_dest);
+ 	err = dev_fill_forward_path(&ctx, &stack);
+ 	if (err || stack.num_paths < 2 ||
+@@ -2072,6 +2238,9 @@
+ 		dev_put(master);
+ 		return false;
+ 	}
++	slot->bridge_ifindex = master->ifindex;
++	slot->ingress_ifindex = ingress->ifindex;
++	slot->egress_ifindex = egress->ifindex;
+ 	/* Only follow a single 802.1Q upper directly over an AN7581 PON
+ 	 * device. The path context already contains the output VLAN.
+ 	 */
+@@ -2138,6 +2307,7 @@
+ {
+ 	struct airoha_foe_entry bridge_hwe = {};
+ 	struct airoha_flow_data bridge_data = {};
++	struct airoha_bridge_slot slot = {};
+ 	struct net_device *pon_egress = NULL;
+ 	struct airoha_flow_table_entry *e;
+ 	struct airoha_foe_bridge br = {};
+@@ -2153,7 +2323,7 @@
+ 		bridge_ready = airoha_ppe_foe_prepare_bridge_subflow(ppe, skb,
+ 							     &bridge_hwe,
+ 							     &bridge_data,
+-							     &pon_egress);
++							     &pon_egress, &slot);
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 	if (!rcu_access_pointer(ppe->eth->npu) ||
+@@ -2191,8 +2361,13 @@
+ 		}
+ 	}
+ 
+-	if (commit_done)
++	if (commit_done) {
++		if (bridge_ready && generation == ppe->bridge_generation) {
++			slot.tc = true;
++			airoha_ppe_track_bridge_slot(ppe, hash, &slot);
++		}
+ 		goto unlock;
++	}
+ 	if (local)
+ 		goto unlock;
+ 
+@@ -2222,14 +2397,14 @@
+ 			    offsetof(struct airoha_foe_mac_info_common, dest_mac_hi)) ||
+ 		     e->data.bridge.l2.common.vlan2 != bridge_hwe.bridge.l2.common.vlan2))
+ 			goto unlock;
+-		airoha_ppe_foe_commit_subflow(ppe, &e->data, e, skb, hash, rx_wlan);
++		airoha_ppe_foe_commit_subflow(ppe, &e->data, e, &slot, hash, rx_wlan);
+ 	} else if (bridge_ready) {
+-		airoha_ppe_foe_commit_subflow(ppe, &bridge_hwe, NULL, skb, hash, rx_wlan);
++		airoha_ppe_foe_commit_subflow(ppe, &bridge_hwe, NULL, &slot, hash, rx_wlan);
+ 	} else if (pon_egress && native_l2b && !rx_wlan &&
+ 		   airoha_ppe_foe_prepare_bridge_subflow_dev(ppe, pon_egress,
+ 							    &bridge_data,
+ 							    &bridge_hwe)) {
+-		if (!airoha_ppe_foe_commit_subflow(ppe, &bridge_hwe, NULL, skb,
++		if (!airoha_ppe_foe_commit_subflow(ppe, &bridge_hwe, NULL, &slot,
+ 						   hash, false))
+ 			__set_bit(hash, ppe->pon_vlan_flows);
+ 	}
+@@ -3091,14 +3266,28 @@
+ 	if (err)
+ 		goto error_l2_flow_table_destroy;
+ 
++	ppe->bridge_netdev_nb.notifier_call = airoha_ppe_bridge_netdev_event;
++	err = register_netdevice_notifier(&ppe->bridge_netdev_nb);
++	if (err)
++		goto error_debugfs;
++
++	ppe->bridge_fdb_nb.notifier_call = airoha_ppe_bridge_fdb_event;
++	err = register_switchdev_notifier(&ppe->bridge_fdb_nb);
++	if (err)
++		goto error_netdev;
++
+ 	err = register_netevent_notifier(&ppe->bridge_nb);
+-	if (err) {
+-		debugfs_remove(ppe->debugfs_dir);
+-		goto error_l2_flow_table_destroy;
+-	}
++	if (err)
++		goto error_fdb;
+ 
+ 	return 0;
+ 
++error_fdb:
++	unregister_switchdev_notifier(&ppe->bridge_fdb_nb);
++error_netdev:
++	unregister_netdevice_notifier(&ppe->bridge_netdev_nb);
++error_debugfs:
++	debugfs_remove(ppe->debugfs_dir);
+ error_l2_flow_table_destroy:
+ 	rhashtable_destroy(&ppe->l2_flows);
+ error_flow_table_destroy:
+@@ -3113,13 +3302,15 @@
+ 	struct airoha_npu *npu;
+ 	unsigned long hash;
+ 
+-	unregister_netevent_notifier(&ppe->bridge_nb);
+ 	spin_lock_bh(&ppe_lock);
+ 	ppe->bridge_stopping = true;
+ 	for_each_set_bit(hash, ppe->bridge_bound,
+ 			 airoha_ppe_get_total_num_entries(ppe))
+ 		airoha_ppe_forget_bridge_slot(ppe, hash);
+ 	spin_unlock_bh(&ppe_lock);
++	unregister_netevent_notifier(&ppe->bridge_nb);
++	unregister_switchdev_notifier(&ppe->bridge_fdb_nb);
++	unregister_netdevice_notifier(&ppe->bridge_netdev_nb);
+ 	cancel_delayed_work_sync(&ppe->bridge_retire_work);
+ 
+ 	mutex_lock(&flow_offload_mutex);

@@ -1,0 +1,182 @@
+Subject: [PATCH] net: airoha: enforce bridge port policy before fallback binding
+
+A known destination can resolve back to the ingress port. Do not bind
+that path unless bridge hairpin is enabled. Resolve physical ingress
+through VLAN and br_netfilter contexts and reject unknown or disabled
+bridge ports. Ordinary cross-port and permitted wireless hairpin paths
+continue to use PPE. Add an RCU-safe STP reader for the RX path,
+preserving the existing RTNL-only bridge API. Respect isolation between
+bridge ports, and apply standalone isolation changes synchronously
+on a down port so enablement cannot race switchdev programming.
+
+This file was generated entirely by AI.
+It has not been reviewed line by line by a human.
+
+---
+--- a/include/linux/if_bridge.h
++++ b/include/linux/if_bridge.h
+@@ -193,6 +193,7 @@
+ void br_fdb_clear_offload(const struct net_device *dev, u16 vid);
+ bool br_port_flag_is_set(const struct net_device *dev, unsigned long flag);
+ u8 br_port_get_stp_state(const struct net_device *dev);
++u8 br_port_get_stp_state_rcu(const struct net_device *dev);
+ clock_t br_get_ageing_time(const struct net_device *br_dev);
+ #else
+ static inline struct net_device *
+@@ -218,6 +219,11 @@
+ 	return BR_STATE_DISABLED;
+ }
+ 
++static inline u8 br_port_get_stp_state_rcu(const struct net_device *dev)
++{
++	return BR_STATE_DISABLED;
++}
++
+ static inline clock_t br_get_ageing_time(const struct net_device *br_dev)
+ {
+ 	return 0;
+--- a/net/bridge/br_stp.c
++++ b/net/bridge/br_stp.c
+@@ -83,6 +83,15 @@
+ 	return p->state;
+ }
+ EXPORT_SYMBOL_GPL(br_port_get_stp_state);
++
++/* Caller holds an RCU read-side critical section. */
++u8 br_port_get_stp_state_rcu(const struct net_device *dev)
++{
++	struct net_bridge_port *p = br_port_get_check_rcu(dev);
++
++	return p ? READ_ONCE(p->state) : BR_STATE_DISABLED;
++}
++EXPORT_SYMBOL_GPL(br_port_get_stp_state_rcu);
+ 
+ /* called under bridge lock */
+ struct net_bridge_port *br_get_port(struct net_bridge *br, u16 port_no)
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -17,6 +17,7 @@
+ #include <linux/rhashtable.h>
+ #include <net/ipv6.h>
+ #include <linux/if_bridge.h>
++#include <linux/netfilter_bridge.h>
+ #include <net/pkt_cls.h>
+ #include <net/route.h>
+ 
+@@ -1647,6 +1648,23 @@
+ 	return master;
+ }
+ 
++static struct net_device *
++airoha_ppe_bridge_ingress_rcu(const struct sk_buff *skb)
++{
++	struct net_device *dev = skb->dev;
++
++	if (is_vlan_dev(dev))
++		dev = vlan_dev_real_dev(dev);
++	if (netif_is_bridge_port(dev))
++		return dev;
++
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++	return nf_bridge_get_physindev(skb, dev_net(skb->dev));
++#else
++	return NULL;
++#endif
++}
++
+ static bool
+ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 				      struct sk_buff *skb,
+@@ -1658,7 +1676,7 @@
+ 	struct net_device_path_ctx ctx = {};
+ 	struct ethhdr *eh = eth_hdr(skb);
+ 	struct vlan_ethhdr *veh;
+-	struct net_device *master, *egress;
++	struct net_device *master, *ingress, *egress;
+ 	u16 vid, proto;
+ 	int err, i;
+ 
+@@ -1680,6 +1698,12 @@
+ 		return false;
+ 
+ 	rcu_read_lock();
++	ingress = airoha_ppe_bridge_ingress_rcu(skb);
++	if (!ingress || netdev_master_upper_dev_get_rcu(ingress) != master) {
++		rcu_read_unlock();
++		dev_put(master);
++		return false;
++	}
+ 	ctx.dev = master;
+ 	if (is_vlan_dev(skb->dev)) {
+ 		vid = vlan_dev_vlan_id(skb->dev);
+@@ -1702,8 +1726,7 @@
+ 			ctx.num_vlans = 1;
+ 		}
+ 	} else if (br_vlan_enabled(master) &&
+-		   netif_is_bridge_port(skb->dev) &&
+-		   !br_vlan_get_pvid_rcu(skb->dev, &vid) && vid &&
++		   !br_vlan_get_pvid_rcu(ingress, &vid) && vid &&
+ 		   !br_vlan_get_proto(master, &proto)) {
+ 		ctx.vlan[0].id = vid;
+ 		ctx.vlan[0].proto = htons(proto);
+@@ -1730,6 +1753,20 @@
+ 	 * GDM netdev, or a DSA user port.
+ 	 */
+ 	egress = (struct net_device *)stack.path[1].dev;
++	/* FDB lookup describes an output path, not permission to forward from
++	 * this ingress. RX learning runs before the bridge's should_deliver().
++	 */
++	if (!egress ||
++	    (egress == ingress &&
++	     !br_port_flag_is_set(ingress, BR_HAIRPIN_MODE)) ||
++	    (br_port_flag_is_set(ingress, BR_ISOLATED) &&
++	     br_port_flag_is_set(egress, BR_ISOLATED)) ||
++	    br_port_get_stp_state_rcu(ingress) != BR_STATE_FORWARDING ||
++	    br_port_get_stp_state_rcu(egress) != BR_STATE_FORWARDING) {
++		rcu_read_unlock();
++		dev_put(master);
++		return false;
++	}
+ 	/* Only follow a single 802.1Q upper directly over an AN7581 PON
+ 	 * device. The path context already contains the output VLAN.
+ 	 */
+@@ -1739,7 +1776,7 @@
+ 	    eh->h_proto == htons(ETH_P_PPP_SES) && !skb_vlan_tag_present(skb) &&
+ 	    !is_vlan_dev(skb->dev) && !br_vlan_enabled(master) &&
+ 	    ctx.num_vlans == 1 && ctx.vlan[0].proto == htons(ETH_P_8021Q) &&
+-	    egress && !READ_ONCE(vlan_dev_priv(egress)->nr_egress_mappings)) {
++	    !READ_ONCE(vlan_dev_priv(egress)->nr_egress_mappings)) {
+ 		struct net_device *real = (struct net_device *)stack.path[2].dev;
+ 		struct airoha_gdm_dev *dev = real ? netdev_priv(real) : NULL;
+ 
+@@ -1752,11 +1789,6 @@
+ 			dev_put(master);
+ 			return false;
+ 		}
+-	}
+-	if (!egress) {
+-		rcu_read_unlock();
+-		dev_put(master);
+-		return false;
+ 	}
+ 	dev_hold(egress);
+ 	rcu_read_unlock();
+--- a/net/bridge/br_switchdev.c
++++ b/net/bridge/br_switchdev.c
+@@ -112,9 +112,15 @@
+ 	}
+ 
+ 	attr.id = SWITCHDEV_ATTR_ID_PORT_BRIDGE_FLAGS;
+-	attr.flags = SWITCHDEV_F_DEFER;
++	/* A down port can be enabled as soon as its isolation is acknowledged. */
++	if (mask == BR_ISOLATED && !netif_running(p->dev))
++		switchdev_deferred_process();
++	else
++		attr.flags = SWITCHDEV_F_DEFER;
+ 
+ 	err = switchdev_port_attr_set(p->dev, &attr, extack);
++	if (!(attr.flags & SWITCHDEV_F_DEFER) && err == -EOPNOTSUPP)
++		return 0;
+ 	if (err) {
+ 		NL_SET_ERR_MSG_WEAK_MOD(extack,
+ 					"error setting offload flag on port");

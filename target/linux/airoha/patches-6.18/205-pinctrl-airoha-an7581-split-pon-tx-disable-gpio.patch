@@ -8,10 +8,14 @@ can control that line through the GPIO descriptor API.
 
 Signed-off-by: pbs05 <27010143+pbs05@users.noreply.github.com>
 Signed-off-by: naoki66 <naoki66@qq.com>
+
 ---
+ drivers/pinctrl/airoha/pinctrl-an7581.c | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
 --- a/drivers/pinctrl/airoha/pinctrl-an7581.c
 +++ b/drivers/pinctrl/airoha/pinctrl-an7581.c
-@@ -378,6 +378,14 @@
+@@ -378,6 +378,14 @@ static struct pinctrl_pin_desc pinctrl_p
  };
  
  static const int pon_pins[] = { 49, 50, 51, 52, 53, 54 };
@@ -26,7 +30,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  static const int pon_tod_1pps_pins[] = { 46 };
  static const int gsw_tod_1pps_pins[] = { 46 };
  static const int sipo_pins[] = { 16, 17 };
-@@ -470,6 +478,7 @@
+@@ -467,6 +476,7 @@ static const int pcie_reset2_pins[] = {
  
  static const struct pingroup pinctrl_groups[] = {
  	PINCTRL_PIN_GROUP("pon", pon),
@@ -34,7 +38,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	PINCTRL_PIN_GROUP("pon_tod_1pps", pon_tod_1pps),
  	PINCTRL_PIN_GROUP("gsw_tod_1pps", gsw_tod_1pps),
  	PINCTRL_PIN_GROUP("sipo", sipo),
-@@ -557,7 +566,9 @@
+@@ -556,7 +566,9 @@ static const struct pingroup pinctrl_gro
  	PINCTRL_PIN_GROUP("pcie_reset2", pcie_reset2),
  };
  
@@ -45,19 +49,18 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  static const char *const tod_1pps_groups[] = {
  	"pon_tod_1pps", "gsw_tod_1pps"
  };
-@@ -628,6 +639,15 @@
- 		.regmap[0] = {
- 			AIROHA_FUNC_MUX,
- 			REG_GPIO_PON_MODE,
-+			GPIO_PON_MODE_MASK,
-+			GPIO_PON_MODE_MASK
-+		},
-+		.regmap_size = 1,
-+	}, {
+@@ -632,6 +643,14 @@ static const struct airoha_pinctrl_func_
+ 		},
+ 		.regmap_size = 1,
+ 	},
++	{
 +		.name = "pon_tx_disable_gpio",
 +		.regmap[0] = {
-+			AIROHA_FUNC_MUX,
-+			REG_GPIO_PON_MODE,
- 			GPIO_PON_MODE_MASK,
- 			GPIO_PON_MODE_MASK
- 		},
++			AIROHA_FUNC_MUX, REG_GPIO_PON_MODE,
++			GPIO_PON_MODE_MASK, GPIO_PON_MODE_MASK
++		},
++		.regmap_size = 1,
++	},
+ };
+ 
+ static const struct airoha_pinctrl_func_group tod_1pps_func_group[] = {

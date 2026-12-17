@@ -1,0 +1,22 @@
+From: Dict Xiong <me@dxng.cn>
+Subject: [PATCH] net: airoha: fix PPE debugfs bind-rate field formats
+
+FIELD_GET returns the mask type, which is unsigned long for these masks.
+The extracted 32-bit register fields fit unsigned int; cast them to match
+the existing %u debugfs output format. No stats or forwarding policy changes.
+
+Signed-off-by: Dict Xiong <me@dxng.cn>
+---
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -357,8 +357,8 @@
+ 		u32 rate = airoha_fe_rr(eth, REG_PPE_BIND_RATE(i));
+ 
+ 		seq_printf(m, "ppe%u: l2b=%u l3=%u\n", i,
+-			   FIELD_GET(PPE_BIND_RATE_L2B_BIND_MASK, rate),
+-			   FIELD_GET(PPE_BIND_RATE_BIND_MASK, rate));
++			   (unsigned int)FIELD_GET(PPE_BIND_RATE_L2B_BIND_MASK, rate),
++			   (unsigned int)FIELD_GET(PPE_BIND_RATE_BIND_MASK, rate));
+ 	}
+ 
+ 	return 0;
