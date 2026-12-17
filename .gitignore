@@ -54,3 +54,6 @@ git-src
 # 非本项目文件，禁止提交
 /Dopamine-jb
 /.onvif360.py
+
+# macOS AppleDouble resource-fork files
+._*
