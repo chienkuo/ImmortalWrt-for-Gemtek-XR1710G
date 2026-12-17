@@ -33,6 +33,9 @@ Ethernet + VLAN(1~2 层) + 可选 PPPoE 封装，填写 native L2B 条目并绑�
 `inet` 表的路由/NAT 卸载（IPv4/IPv6）仍由 `firewall4` 的
 `flow_offloading` / `flow_offloading_hw` 选项控制，与本次移除的 bridge 脚手架无关。
 
+RX 兜底路径的同端口转发许可、FDB 及端口事件撤销另见
+[桥接兜底绑定与生命周期](airoha-bridge-fallback-lifecycle.md)。
+
 ## 运行时验收
 
 1. `nft list tables` 中不应再出现 `table bridge fw4`；若出现，说明旧配置残留，
