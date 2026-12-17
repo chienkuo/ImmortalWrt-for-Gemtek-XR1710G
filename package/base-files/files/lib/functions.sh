@@ -572,7 +572,7 @@ profile_d_retire() {
 
 profile_migrate() {
 	local new="$1"
-	local hash
+	local hash backup
 
 	grep -qs /usr/lib/profile.d "$new" || return 0
 	grep -qs /usr/lib/profile.d /etc/profile && return 0
@@ -598,8 +598,17 @@ profile_migrate() {
 		# 9b7ffed9ebbc ("base-files: allow to skip unwanted scripts")
 		5c0caa00f7c791af*) ;;
 		*)
-			mkdir -p /etc/profile.d
-			mv -f /etc/profile /etc/profile.d/profile.legacy
+			# ImmortalWrt shipped additional aliases. Match the exact
+			# file here so a PATH-only change still gets backed up.
+			hash="$(sha256sum /etc/profile)"
+			if [ "${hash%% *}" != '41c44338dbf5c289c946364ca8645312496e1c660ef2e5bc91994c5690b880f9' ]; then
+				mkdir -p /etc/profile.d || return 1
+				backup=/etc/profile.d/profile.legacy
+				if [ -e "$backup" ] || [ -L "$backup" ]; then
+					backup="$(mktemp "$backup.XXXXXX")" || return 1
+				fi
+				mv -f /etc/profile "$backup" || return 1
+			fi
 			;;
 		esac
 	fi
