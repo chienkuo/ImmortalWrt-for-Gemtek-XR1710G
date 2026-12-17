@@ -188,9 +188,7 @@ Renew: ZiMing Mo <msylgj@immortalwrt.org>
  		this.state.defaults = defs;
  	},
  
-@@ -2299,10 +2355,23 @@ return {
- 		zone.related_subnets = related_subnets;
- 		zone.related_physdevs = related_physdevs;
+@@ -2408,8 +2464,21 @@ return {
  
 -		if (zone.masq || zone.masq6)
 +		if (zone.masq) {
