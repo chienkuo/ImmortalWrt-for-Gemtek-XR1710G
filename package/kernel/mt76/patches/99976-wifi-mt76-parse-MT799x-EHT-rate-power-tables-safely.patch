@@ -1,0 +1,99 @@
+From: Codex <codex@openai.com>
+Subject: [PATCH] wifi: mt76: parse MT799x EHT rate power tables safely
+
+Validate complete EHT groups before applying them, include their caps in
+the channel power calculation, and leave MT799x path parsing to its private
+SKU ABI.
+
+Adapted from DictXiong 999m (itself adapted from 0b717c59) to our
+eeprom.c: our tree already had the rates-eht read and the MT799x early
+return, but not the pre-validation that avoids partially applying a
+malformed table, and the rates-eht read is now gated to MT799x alongside
+its private path-SKU layout.
+---
+diff --git a/eeprom.c b/eeprom.c
+index abe7d0f..5bf5848 100644
+--- a/eeprom.c
++++ b/eeprom.c
+@@ -445,6 +445,44 @@ mt76_apply_multi_array_limit(struct mt76_dev *dev, s8 *pwr, size_t pwr_len,
+ 	}
+ }
+ 
++static bool
++mt76_apply_eht_power_limits(struct mt76_power_limits *dest,
++			   const s8 *data, size_t len, s8 target_power,
++			   s8 txs_delta)
++{
++	const size_t groups = ARRAY_SIZE(dest->eht);
++	const size_t rates = ARRAY_SIZE(dest->eht[0]);
++	const size_t stride = rates + 1;
++	size_t group = 0, offset, rate;
++
++	if (!len || len % stride)
++		return false;
++
++	/* Validate the complete table before modifying any rate limit. */
++	for (offset = 0; offset < len; offset += stride) {
++		int repeat = data[offset];
++
++		if (repeat <= 0 || (size_t)repeat > groups - group)
++			return false;
++		group += repeat;
++	}
++	if (group != groups)
++		return false;
++
++	group = 0;
++	for (offset = 0; offset < len; offset += stride) {
++		size_t end = group + data[offset];
++
++		for (; group < end; group++)
++			for (rate = 0; rate < rates; rate++)
++				dest->eht[group][rate] = clamp_t(int,
++					data[offset + 1 + rate] + txs_delta,
++					S8_MIN, target_power);
++	}
++
++	return true;
++}
++
+ s8 mt76_get_rate_power_limits(struct mt76_phy *phy,
+ 			      struct ieee80211_channel *chan,
+ 			      struct mt76_power_limits *dest,
+@@ -458,6 +496,7 @@ s8 mt76_get_rate_power_limits(struct mt76_phy *phy,
+ 	size_t len;
+ 	s8 max_power = -127;
+ 	s8 txs_delta;
++	bool has_eht_limits = false;
+ 	int n_chains = hweight16(phy->chainmask);
+ 
+ 	memset(dest, target_power, sizeof(*dest) - sizeof(dest->path));
+@@ -516,13 +555,22 @@ s8 mt76_get_rate_power_limits(struct mt76_phy *phy,
+ 				     ARRAY_SIZE(dest->ru), val, len, target_power,
+ 				     txs_delta, &max_power, n_chains, MT76_SKU_RATE);
+ 
+-	val = mt76_get_of_array_s8(np, "rates-eht", &len,
+-				   ARRAY_SIZE(dest->eht[0]) + 1);
+-	mt76_apply_multi_array_limit(dev, dest->eht[0], ARRAY_SIZE(dest->eht[0]),
+-				     ARRAY_SIZE(dest->eht), val, len, target_power,
+-				     txs_delta, &max_power, n_chains, MT76_SKU_RATE);
+-
+ 	if (is_mt799x(dev)) {
++		val = mt76_get_of_array_s8(np, "rates-eht", &len,
++					   ARRAY_SIZE(dest->eht[0]) + 1);
++		if (val)
++			has_eht_limits = mt76_apply_eht_power_limits(dest, val, len,
++								    target_power,
++								    txs_delta);
++		if (has_eht_limits)
++			mt76_apply_multi_array_limit(dev, dest->eht[0],
++						     ARRAY_SIZE(dest->eht[0]),
++						     ARRAY_SIZE(dest->eht), val, len,
++						     target_power, txs_delta,
++						     &max_power, n_chains,
++						     MT76_SKU_RATE);
++
++		/* MT799x uses a private path-SKU layout. */
+ 		of_node_put(np);
+ 		return max_power == -127 ? target_power : max_power;
+ 	}
