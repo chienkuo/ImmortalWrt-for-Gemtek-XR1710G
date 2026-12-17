@@ -1,0 +1,389 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: account station bytes with Airoha NPU offload
+
+The EN7581 NPU moves data around mac80211. Request the existing WM
+ALL_STA_INFO byte deltas once per device from mac_work and publish the
+per-WCID totals via the normal nl80211 interface. The WM used on the
+XR1710G sends 25 padded 52-byte slots including failed TX bytes, so
+select the layout from the event length before bounding the array and
+subtract the failed TX bytes from the accepted bytes. Expose the
+monotonic time of the last batch for short rate windows without
+triggering firmware requests from readers.
+
+The first NPU delta for a new link can include bytes from a previous
+owner of the same WCID, so discard that mixed delta for each link. Track
+the per-WCID byte counters from the ADM replies and report them from
+mt7996_sta_statistics() when NPU offload is active. This tree has no
+link_sta_statistics callback, so an MLD reports the summed per-link
+counters instead.
+
+Adapted from DictXiong 999zz4: drop the link_sta_statistics split from
+the December 9 baseline (not present on 0b717c59) while keeping the
+layout validation, failed-byte subtraction, first-delta discard,
+rate-limited device-wide polling and debugfs observability.
+---
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 6284ab5..95f2ec5 100644
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -1079,6 +1079,17 @@ int mt7996_init_debugfs(struct mt7996_dev *dev)
+ 	debugfs_create_file("rf_regval", 0600, dir, dev, &fops_rf_regval);
+ 	debugfs_create_file("vow_atf", 0600, dir, dev, &fops_vow_atf);
+ 
++	if (mt7996_npu_sta_active(dev)) {
++		debugfs_create_bool("npu_sta_disable", 0600, dir,
++				    &dev->npu_sta.disabled);
++		debugfs_create_u32("npu_sta_requests", 0400, dir,
++				   &dev->npu_sta.requests);
++		debugfs_create_u32("npu_sta_replies", 0400, dir,
++				   &dev->npu_sta.replies);
++		debugfs_create_u64("npu_sta_sample_ms", 0400, dir,
++				   &dev->npu_sta.sample_ms);
++	}
++
+ 	debugfs_create_u32("dfs_hw_pattern", 0400, dir, &dev->hw_pattern);
+ 	debugfs_create_file("radar_trigger", 0200, dir, dev,
+ 			    &fops_radar_trigger);
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 9e94538..411b903 100644
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -3229,6 +3229,38 @@ void mt7996_mac_sta_rc_work(struct work_struct *work)
+ 	mutex_unlock(&dev->mt76.mutex);
+ }
+ 
++static void mt7996_mac_adm_request(struct mt7996_phy *phy)
++{
++	struct mt7996_dev *dev = phy->dev;
++	unsigned long now = jiffies;
++	int i;
++
++	if (!mt7996_npu_sta_active(dev)) {
++		mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_ADM_STAT);
++		return;
++	}
++
++	/* The first running band polls for all radios under mt76.mutex.
++	 * It need not have any local clients. Rate-limit across band changes.
++	 */
++	if (READ_ONCE(dev->npu_sta.disabled) ||
++	    (dev->npu_sta.next && time_before(now, dev->npu_sta.next)))
++		return;
++
++	for (i = MT_BAND0; i < __MT_MAX_BAND; i++) {
++		struct mt76_phy *mphy = dev->mt76.phys[i];
++
++		if (mphy && mphy->num_sta)
++			break;
++	}
++	if (i == __MT_MAX_BAND)
++		return;
++
++	dev->npu_sta.next = now + HZ / 2;
++	if (!mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_ADM_STAT))
++		dev->npu_sta.requests++;
++}
++
+ void mt7996_mac_work(struct work_struct *work)
+ {
+ 	struct mt7996_phy *phy;
+@@ -3248,10 +3280,10 @@ void mt7996_mac_work(struct work_struct *work)
+ 		mt7996_mac_update_ple_stats(phy->dev);
+ 
+ 		mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_RATE);
+-		if (mtk_wed_device_active(&phy->dev->mt76.mmio.wed)) {
+-			mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_ADM_STAT);
+-			mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_MSDU_COUNT);
+-		}
++		mt7996_mac_adm_request(phy);
++		if (mtk_wed_device_active(&phy->dev->mt76.mmio.wed))
++			mt7996_mcu_get_all_sta_info(phy,
++						    UNI_ALL_STA_TXRX_MSDU_COUNT);
+ 	}
+ 
+ 	mutex_unlock(&mphy->dev->mutex);
+diff --git a/mt7996/main.c b/mt7996/main.c
+index ff4fbcc..48b3cfa 100644
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1450,6 +1450,17 @@ u8 mt7996_sta_seclink_get(struct mt7996_dev *dev, struct mt7996_sta *msta)
+ 	return msta->deflink_id;
+ }
+ 
++static void mt7996_sta_bytes_init(struct mt7996_sta_link *link)
++{
++	link->adm_valid = false;
++	link->wcid.stats.tx_bytes = 0;
++	link->wcid.stats.rx_bytes = 0;
++	link->tx_bytes_last = 0;
++	link->rx_bytes_last = 0;
++	link->tx_bytes_base = 0;
++	link->rx_bytes_base = 0;
++}
++
+ static int
+ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
+ 			 struct ieee80211_link_sta *link_sta,
+@@ -1507,6 +1518,7 @@ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
+ 
+ 	rcu_assign_pointer(dev->mt76.wcid[idx], &msta_link->wcid);
+ 	mt76_wcid_init(&msta_link->wcid, phy->mt76->band_idx);
++	mt7996_sta_bytes_init(msta_link);
+ 
+ 	return 0;
+ }
+@@ -2699,6 +2711,23 @@ mt7996_set_antenna(struct ieee80211_hw *hw, int radio_idx,
+ 	return 0;
+ }
+ 
++/* cfg80211 sums the current links and mac80211's removed-link totals. */
++static void
++mt7996_npu_sta_bytes(struct mt7996_dev *dev, struct mt7996_sta_link *link,
++		     u64 *filled, u64 *tx, u64 *rx)
++{
++	if (!smp_load_acquire(&link->adm_valid) ||
++	    READ_ONCE(dev->npu_sta.disabled))
++		return;
++
++	link->tx_bytes_last = READ_ONCE(link->wcid.stats.tx_bytes);
++	link->rx_bytes_last = READ_ONCE(link->wcid.stats.rx_bytes);
++	*tx = link->tx_bytes_last - link->tx_bytes_base;
++	*rx = link->rx_bytes_last - link->rx_bytes_base;
++	*filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64) |
++		   BIT_ULL(NL80211_STA_INFO_RX_BYTES64);
++}
++
+ static void mt7996_sta_statistics(struct ieee80211_hw *hw,
+ 				  struct ieee80211_vif *vif,
+ 				  struct ieee80211_sta *sta,
+@@ -2774,6 +2803,19 @@ static void mt7996_sta_statistics(struct ieee80211_hw *hw,
+ 
+ 		sinfo->rx_packets = rx_packets;
+ 		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_PACKETS);
++	} else if (mt7996_npu_sta_active(dev)) {
++		if (!sta->valid_links) {
++			mt7996_npu_sta_bytes(dev, msta_link, &sinfo->filled,
++					     &sinfo->tx_bytes, &sinfo->rx_bytes);
++		} else {
++			/* No link_sta_statistics in this tree: report the
++			 * aggregate of the per-link counters to cfg80211. */
++			sinfo->tx_bytes = tx_bytes;
++			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
++
++			sinfo->rx_bytes = rx_bytes;
++			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BYTES64);
++		}
+ 	}
+ 
+ out:
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 7568eef..50e34b7 100644
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -1016,10 +1016,29 @@ mt7996_mcu_update_tx_gi(struct rate_info *rate, struct all_sta_trx_rate *mcu_rat
+ 	return 0;
+ }
+ 
++static u32
++mt7996_mcu_adm_stat_size(struct mt7996_mcu_all_sta_info_event *res)
++{
++	u32 hdr_len = offsetof(typeof(*res), adm_stat) -
++		      offsetof(typeof(*res), tag);
++	u16 len = le16_to_cpu(res->len);
++
++	if (len == hdr_len + MT7996_ADM_STAT_PER_EVENT *
++		   sizeof(struct all_sta_adm_stat))
++		return sizeof(struct all_sta_adm_stat);
++
++	if (len == hdr_len + MT7996_ADM_STAT_EXT_PER_EVENT *
++		   sizeof(struct all_sta_adm_stat_ext))
++		return sizeof(struct all_sta_adm_stat_ext);
++
++	return 0;
++}
++
+ static void
+ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
+ {
+ 	struct mt7996_mcu_all_sta_info_event *res;
++	bool npu = false;
+ 	u32 elem_size;
+ 	u16 sta_num;
+ 	u16 i;
+@@ -1039,7 +1058,21 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
+ 		elem_size = sizeof(res->rate[0]);
+ 		break;
+ 	case UNI_ALL_STA_TXRX_ADM_STAT:
+-		elem_size = sizeof(res->adm_stat[0]);
++		elem_size = mt7996_mcu_adm_stat_size(res);
++		if (!elem_size)
++			return;
++
++		npu = mt7996_npu_sta_active(dev);
++		if (npu) {
++			u32 size = offsetof(typeof(*res), tag) +
++				   le16_to_cpu(res->len);
++
++			/* Reject partial batches before accepting any deltas. */
++			if (skb->len < size ||
++			    sta_num > (size - sizeof(*res)) / elem_size)
++				return;
++			dev->npu_sta.replies++;
++		}
+ 		break;
+ 	case UNI_ALL_STA_TXRX_MSDU_COUNT:
+ 		elem_size = sizeof(res->msdu_cnt[0]);
+@@ -1067,20 +1100,49 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
+ 			if (mt7996_mcu_update_tx_gi(&wcid->rate, &res->rate[i]))
+ 				dev_err(dev->mt76.dev, "Failed to update TX GI\n");
+ 			break;
+-		case UNI_ALL_STA_TXRX_ADM_STAT:
+-			wlan_idx = le16_to_cpu(res->adm_stat[i].wlan_idx);
+-			wcid = mt76_wcid_ptr(dev, wlan_idx);
++		case UNI_ALL_STA_TXRX_ADM_STAT: {
++			const struct all_sta_adm_stat *adm;
++			const struct all_sta_adm_stat_ext *ext = NULL;
++			u64 tx = 0, rx = 0;
+ 
+-			if (!wcid)
++			adm = (void *)res->adm_stat + i * elem_size;
++			wlan_idx = le16_to_cpu(adm->wlan_idx);
++			wcid = mt76_wcid_ptr(dev, wlan_idx);
++			if (!wcid || (npu && !wcid->sta))
+ 				break;
+ 
++			if (npu) {
++				struct mt7996_sta_link *link;
++
++				link = container_of(wcid, struct mt7996_sta_link,
++						    wcid);
++				/* Drain the old owner's unread delta on WCID reuse. */
++				if (!READ_ONCE(link->adm_valid)) {
++					smp_store_release(&link->adm_valid, true);
++					break;
++				}
++
++				if (elem_size == sizeof(*ext))
++					ext = container_of(adm,
++							   struct all_sta_adm_stat_ext,
++							   stat);
++			}
++
+ 			for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
+-				wcid->stats.tx_bytes +=
+-					le32_to_cpu(res->adm_stat[i].tx_bytes[ac]);
+-				wcid->stats.rx_bytes +=
+-					le32_to_cpu(res->adm_stat[i].rx_bytes[ac]);
++				u32 bytes = le32_to_cpu(adm->tx_bytes[ac]);
++
++				if (ext) {
++					u32 lost = le32_to_cpu(ext->tx_bytes_failed[ac]);
++
++					bytes -= min(bytes, lost);
++				}
++				tx += bytes;
++				rx += le32_to_cpu(adm->rx_bytes[ac]);
+ 			}
++			WRITE_ONCE(wcid->stats.tx_bytes, wcid->stats.tx_bytes + tx);
++			WRITE_ONCE(wcid->stats.rx_bytes, wcid->stats.rx_bytes + rx);
+ 			break;
++		}
+ 		case UNI_ALL_STA_TXRX_MSDU_COUNT:
+ 			wlan_idx = le16_to_cpu(res->msdu_cnt[i].wlan_idx);
+ 			wcid = mt76_wcid_ptr(dev, wlan_idx);
+@@ -1097,6 +1159,9 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
+ 			break;
+ 		}
+ 	}
++
++	if (npu && sta_num)
++		WRITE_ONCE(dev->npu_sta.sample_ms, ktime_to_ms(ktime_get()));
+ }
+ 
+ static void
+diff --git a/mt7996/mcu.h b/mt7996/mcu.h
+index 5b6c720..eb30f32 100644
+--- a/mt7996/mcu.h
++++ b/mt7996/mcu.h
+@@ -236,6 +236,21 @@ struct all_sta_trx_rate {
+ 	u8 __rsv2;
+ } __packed;
+ 
++struct all_sta_adm_stat {
++	__le16 wlan_idx;
++	u8 rsv[2];
++	__le32 tx_bytes[IEEE80211_NUM_ACS];
++	__le32 rx_bytes[IEEE80211_NUM_ACS];
++} __packed;
++
++struct all_sta_adm_stat_ext {
++	struct all_sta_adm_stat stat;
++	__le32 tx_bytes_failed[IEEE80211_NUM_ACS];
++} __packed;
++
++#define MT7996_ADM_STAT_PER_EVENT	40
++#define MT7996_ADM_STAT_EXT_PER_EVENT	25
++
+ struct mt7996_mcu_all_sta_info_event {
+ 	u8 rsv[4];
+ 	__le16 tag;
+@@ -247,12 +262,7 @@ struct mt7996_mcu_all_sta_info_event {
+ 
+ 	union {
+ 		DECLARE_FLEX_ARRAY(struct all_sta_trx_rate, rate);
+-		DECLARE_FLEX_ARRAY(struct {
+-			__le16 wlan_idx;
+-			u8 rsv[2];
+-			__le32 tx_bytes[IEEE80211_NUM_ACS];
+-			__le32 rx_bytes[IEEE80211_NUM_ACS];
+-		} __packed, adm_stat);
++		DECLARE_FLEX_ARRAY(struct all_sta_adm_stat, adm_stat);
+ 
+ 		DECLARE_FLEX_ARRAY(struct {
+ 			__le16 wlan_idx;
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index cb20db4..6e3d3bf 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -304,6 +304,12 @@ struct mt7996_sta_link {
+ 	int ack_signal;
+ 	struct ewma_avg_signal avg_ack_signal;
+ 
++	u64 tx_bytes_last;
++	u64 tx_bytes_base;
++	u64 rx_bytes_last;
++	u64 rx_bytes_base;
++	bool adm_valid;
++
+ 	unsigned long changed;
+ 
+ 	struct mt76_connac_sta_key_conf bip;
+@@ -497,6 +503,15 @@ struct mt7996_dev {
+ 	u32 q_int_mask[MT7996_MAX_QUEUE];
+ 	u32 q_wfdma_mask;
+ 
++	/* One ALL_STA_INFO request covers every radio on this chip. */
++	struct {
++		bool disabled;
++		unsigned long next;
++		u32 requests;
++		u32 replies;
++		u64 sample_ms;
++	} npu_sta;
++
+ 	u64 mld_idx_mask;
+ 	u64 mld_remap_idx_mask;
+ 
+@@ -759,6 +774,12 @@ mt7996_offchannel_link(struct mt76_wcid *wcid)
+ 	return &link->mt76;
+ }
+ 
++static inline bool mt7996_npu_sta_active(struct mt7996_dev *dev)
++{
++	return is_mt7996(&dev->mt76) && mt76_npu_device_active(&dev->mt76) &&
++		!mtk_wed_device_active(&dev->mt76.mmio.wed);
++}
++
+ static inline struct mt7996_sta_link *
+ mt7996_sta_link(struct mt7996_sta *msta, u8 link_id)
+ {

@@ -1,0 +1,40 @@
+From: XR1710G local firmware work
+Subject: [PATCH] wifi: mt76: mt7996: reset the shared radio before bus mastering
+
+During probe the chip may arrive in a DMA-active state from a warm boot.
+Clear bus mastering before the shared radio reset and only enable bus
+mastering on both HIFs after mt7996_pci_init_hif2() resolved the secondary
+device, so neither interface can issue stale DMA against the host before
+the radio is in a known state.
+
+The config-space shutdown handlers from DictXiong 999zz1 are already covered
+by our 99963 (quiesce device before system restart), which additionally stops
+WED, masks interrupts and resets WFDMA; this patch only carries the missing
+probe ordering change.
+---
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index ce19c5a..1f41ddf 100644
+--- a/mt7996/pci.c
++++ b/mt7996/pci.c
+@@ -116,7 +116,8 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 	if (ret)
+ 		return ret;
+ 
+-	pci_set_master(pdev);
++	/* Stop stale DMA before resetting a chip left running by a warm boot. */
++	pci_clear_master(pdev);
+ 
+ 	ret = dma_set_mask(&pdev->dev, DMA_BIT_MASK(36));
+ 	if (ret)
+@@ -143,6 +144,11 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 	hif2 = mt7996_pci_init_hif2(pdev, &dev->hif2_dev);
+ 	dev->hif2 = hif2;
+ 
++	/* Both interfaces may DMA only after the shared radio reset. */
++	pci_set_master(pdev);
++	if (dev->hif2_dev)
++		pci_set_master(to_pci_dev(dev->hif2_dev));
++
+ 	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
+ 		      pci_domain_nr(pdev->bus) ? 3 : 2);
+ 

@@ -1,0 +1,115 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: wait for the original NPU stop response
+
+Use the sleepable mailbox transport and one deadline for the entire stop
+handshake. Stop immediately if the firmware response is still outstanding.
+
+Companion to the Airoha 9999-44 mailbox serialization patch: the
+sleepable airoha_npu_wlan_send_msg_wait()/get_msg_wait() helpers let the
+WLAN stop command wait for its own reply against a shared deadline instead
+of polling the old non-blocking mailbox. Split the stop body into
+__mt7996_npu_hw_stop() (called with dev->mt76.mutex held, as the reference
+stack's reset paths do) and keep mt7996_npu_hw_stop() as the locking wrapper.
+
+Depends on: target/linux/airoha/patches-6.18/9999-44-net-airoha-npu-serialize-mailbox-completion.patch
+(the exported wait helpers are declared in include/linux/soc/airoha/airoha_offload.h).
+---
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 6e3d3bf..ae0727d 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -1141,6 +1141,7 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev);
+ #ifdef CONFIG_MT7996_NPU
+ int __mt7996_npu_hw_init(struct mt7996_dev *dev);
+ int mt7996_npu_hw_init(struct mt7996_dev *dev);
++int __mt7996_npu_hw_stop(struct mt7996_dev *dev);
+ int mt7996_npu_hw_stop(struct mt7996_dev *dev);
+ int mt7996_npu_rx_queues_init(struct mt7996_dev *dev);
+ #else
+@@ -1154,6 +1155,11 @@ static inline int mt7996_npu_hw_init(struct mt7996_dev *dev)
+ 	return 0;
+ }
+ 
++static inline int __mt7996_npu_hw_stop(struct mt7996_dev *dev)
++{
++	return 0;
++}
++
+ static inline int mt7996_npu_hw_stop(struct mt7996_dev *dev)
+ {
+ 	return 0;
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 48c4295..1018443 100644
+--- a/mt7996/npu.c
++++ b/mt7996/npu.c
+@@ -594,40 +594,47 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
+ 	return err;
+ }
+ 
+-int mt7996_npu_hw_stop(struct mt7996_dev *dev)
++int __mt7996_npu_hw_stop(struct mt7996_dev *dev)
+ {
++	unsigned long deadline = jiffies + msecs_to_jiffies(1000);
+ 	struct airoha_npu *npu;
+-	int i, err = 0;
+-	u32 info;
++	u32 zero = 0, info;
++	int err;
+ 
+-	mutex_lock(&dev->mt76.mutex);
++	lockdep_assert_held(&dev->mt76.mutex);
+ 
+ 	npu = rcu_dereference_protected(dev->mt76.mmio.npu, &dev->mt76.mutex);
+ 	if (!npu)
+-		goto unlock;
++		return 0;
+ 
+-	err = mt76_npu_send_msg(npu, 4, WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-				0, GFP_KERNEL);
++	err = airoha_npu_wlan_send_msg_wait(npu, 4,
++					   WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++					   &zero, sizeof(zero), deadline);
+ 	if (err)
+-		goto unlock;
+-
+-	for (i = 0; i < 10; i++) {
+-		err = mt76_npu_get_msg(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
+-				       &info, GFP_KERNEL);
+-		if (!err && !info)
+-			break;
++		return err;
+ 
+-		err = -ETIMEDOUT;
++	do {
++		err = airoha_npu_wlan_get_msg_wait(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
++						  &info, sizeof(info), deadline);
++		if (err)
++			return err;
++		if (!info)
++			return airoha_npu_wlan_send_msg_wait(npu, 6,
++							    WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++							    &zero, sizeof(zero), deadline);
+ 		usleep_range(10000, 15000);
+-	}
++	} while (time_before(jiffies, deadline));
+ 
+-	if (!err)
+-		err = mt76_npu_send_msg(npu, 6,
+-					WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-					0, GFP_KERNEL);
+-	else
+-		dev_err(dev->mt76.dev, "npu stop failed\n");
+-unlock:
++	dev_err(dev->mt76.dev, "npu stop failed\n");
++	return -ETIMEDOUT;
++}
++
++int mt7996_npu_hw_stop(struct mt7996_dev *dev)
++{
++	int err;
++
++	mutex_lock(&dev->mt76.mutex);
++	err = __mt7996_npu_hw_stop(dev);
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	return err;

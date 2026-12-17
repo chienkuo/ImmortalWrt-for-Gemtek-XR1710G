@@ -14,7 +14,19 @@ Leave all bands uncapped (0, firmware default) on cold boot and expose
 a debugfs "max_ppdu_us" knob ("<band> <us>", 0 or 200-5480, strict
 kstrtouint parsing) for runtime inspection and override.
 
+Default XR1710G 6 GHz (OF compatible gemtek,xr1710g or
+gemtek,xr1710g-ubi) to a 650 us cap, enabled through the
+xr1710g_ppdu_cap module parameter (default on). Serialize init_work
+under dev->mt76.mutex and flush it from reset_work so the cap and its
+saved firmware baseline cannot race a reset or firmware reload.
+
+Leave all bands uncapped (0, firmware default) on cold boot and expose
+a debugfs "max_ppdu_us" knob ("<band> <us>", 0 or 200-5480, strict
+kstrtouint parsing) for runtime inspection and override.
+
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+
+Adapted from DictXiong 999z/999zz3: add the XR1710G 6 GHz 650 us default, the xr1710g_ppdu_cap opt-out and the init_work/reset_work serialization.
 
 Rebased onto 0b717c59: signatures of mt7996_mac_init_band/mt7996_mac_init adapted to the pre-reinit tree, and the L1 SER reapply placed before ieee80211_wake_queues().
 ---
@@ -131,10 +143,21 @@ index a7d18fd..6284ab5 100644
  				    mt7996_twt_stats);
  	debugfs_create_file("rf_regval", 0600, dir, dev, &fops_rf_regval);
 diff --git a/mt7996/init.c b/mt7996/init.c
-index 6bf556a..0d1302d 100644
+index 6bf556a..0d1158f 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -574,13 +574,13 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
+@@ -14,6 +14,10 @@
+ #include "coredump.h"
+ #include "eeprom.h"
+ 
++static bool xr1710g_ppdu_cap = true;
++module_param(xr1710g_ppdu_cap, bool, 0444);
++MODULE_PARM_DESC(xr1710g_ppdu_cap, "Enable the XR1710G 650 us 6 GHz PPDU cap");
++
+ static const struct ieee80211_iface_limit if_limits_global = {
+ 	.max = MT7996_MAX_INTERFACES * MT7996_MAX_RADIOS,
+ 	.types = BIT(NL80211_IFTYPE_STATION)
+@@ -574,13 +578,13 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
  	mt7996_init_wiphy_band(hw, &dev->phy);
  }
  
@@ -151,7 +174,7 @@ index 6bf556a..0d1302d 100644
  
  	/* clear estimated value of EIFS for Rx duration & OBSS time */
  	mt76_wr(dev, MT_WF_RMAC_RSVD0(band), MT_WF_RMAC_RSVD0_EIFS_CLR);
-@@ -614,8 +614,81 @@ mt7996_mac_init_band(struct mt7996_dev *dev, u8 band)
+@@ -614,8 +618,81 @@ mt7996_mac_init_band(struct mt7996_dev *dev, u8 band)
  	 */
  	mt76_set(dev, MT_AGG_ACR4(band), MT_AGG_ACR_PPDU_TXS2H);
  
@@ -234,7 +257,7 @@ index 6bf556a..0d1302d 100644
  }
  
  static void mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
-@@ -633,11 +706,11 @@ static void mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
+@@ -633,11 +710,11 @@ static void mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
  	}
  }
  
@@ -248,7 +271,7 @@ index 6bf556a..0d1302d 100644
  
  	mt76_clear(dev, MT_MDP_DCR2, MT_MDP_DCR2_RX_TRANS_SHORT);
  
-@@ -676,13 +749,18 @@ void mt7996_mac_init(struct mt7996_dev *dev)
+@@ -676,13 +753,18 @@ void mt7996_mac_init(struct mt7996_dev *dev)
  			  MCU_WA_PARAM_HW_PATH_HIF_VER,
  			  HIF_TXD_V2_1, 0);
  
@@ -269,17 +292,34 @@ index 6bf556a..0d1302d 100644
  }
  
  int mt7996_txbf_init(struct mt7996_dev *dev)
-@@ -820,7 +898,7 @@ static void mt7996_init_work(struct work_struct *work)
+@@ -819,10 +901,12 @@ static void mt7996_init_work(struct work_struct *work)
+ 	struct mt7996_dev *dev = container_of(work, struct mt7996_dev,
  				 init_work);
  
++	mutex_lock(&dev->mt76.mutex);
  	mt7996_mcu_set_eeprom(dev);
 -	mt7996_mac_init(dev);
 +	mt7996_mac_init(dev, false);
  	mt7996_txbf_init(dev);
  	mt7996_mcu_set_dup_wtbl(dev);
++	mutex_unlock(&dev->mt76.mutex);
  }
+ 
+ void mt7996_wfsys_reset(struct mt7996_dev *dev)
+@@ -1827,6 +1911,11 @@ int mt7996_register_device(struct mt7996_dev *dev)
+ 	INIT_WORK(&dev->dump_work, mt7996_mac_dump_work);
+ 	mutex_init(&dev->dump_mutex);
+ 
++	if (xr1710g_ppdu_cap &&
++	    (of_machine_is_compatible("gemtek,xr1710g") ||
++	     of_machine_is_compatible("gemtek,xr1710g-ubi")))
++		dev->max_ppdu_us[MT_BAND2] = 650;
++
+ 	ret = mt7996_init_hardware(dev);
+ 	if (ret)
+ 		return ret;
 diff --git a/mt7996/mac.c b/mt7996/mac.c
-index 2767f7f..6b3651b 100644
+index 2767f7f..e6eed68 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
 @@ -2561,7 +2561,7 @@ mt7996_mac_restart(struct mt7996_dev *dev)
@@ -291,7 +331,15 @@ index 2767f7f..6b3651b 100644
  	mt7996_for_each_phy(dev, phy)
  		mt7996_init_txpower(phy);
  	ret = mt7996_txbf_init(dev);
-@@ -2910,6 +2910,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2766,6 +2766,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 
+ 	dev = container_of(work, struct mt7996_dev, reset_work);
+ 	hw = mt76_hw(dev);
++	flush_work(&dev->init_work);
+ 
+ 	/* chip full reset */
+ 	if (dev->recovery.restart) {
+@@ -2910,6 +2911,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
  		if (mt7996_mac_reset_channel_restore(phy))
  			bcn_restored |= BIT(phy->mt76->band_idx);
  
