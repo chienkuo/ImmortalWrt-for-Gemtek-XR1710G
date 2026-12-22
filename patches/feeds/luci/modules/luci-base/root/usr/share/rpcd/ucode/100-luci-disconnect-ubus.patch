@@ -1,0 +1,20 @@
+luci-base: stop leaking the ubus connection in getBuiltinEthernetPorts
+
+getBuiltinEthernetPorts opens a ubus connection on every call and never
+closes it; the status-overview port widget polls it, so rpcd's fd table
+grows by one per poll until ubusd runs out of the 1024 fd budget (then all
+LuCI pages fail with Reference errors and ubus stops responding).  Close
+the connection before returning, as pwrt2010g's 20261221-ff201ff1 hotfix
+does.
+
+--- a/modules/luci-base/root/usr/share/rpcd/ucode/luci
++++ b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+@@ -740,6 +740,8 @@
+ 				}
+ 			}
+ 
++			ubus.disconnect();
++
+ 			return { result: ports };
+ 		}
+ 	},
