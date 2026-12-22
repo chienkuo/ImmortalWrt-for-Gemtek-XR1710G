@@ -14,7 +14,7 @@ define KernelPackage/airoha-npu
   DEPENDS:=@TARGET_airoha +airoha-npu-firmware
   MAINTAINER:=Airoha Open SoC Clean-Room Project
   FILES:=$(PKG_BUILD_DIR)/airoha_npu_clean.ko
-  AUTOLOAD:=$(call AutoProbe,airoha_npu_clean)
+  AUTOLOAD:=$(call AutoLoad,45,airoha_npu_clean)
 endef
 
 define KernelPackage/airoha-npu/description
