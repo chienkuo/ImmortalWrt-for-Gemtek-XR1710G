@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+*.o
+*.ko
+*.mod
+*.mod.c
+*.order
+*.symvers
+*.bin
+*.elf
+*.a
+*.so
+tests/test_wfo_stub
+build/

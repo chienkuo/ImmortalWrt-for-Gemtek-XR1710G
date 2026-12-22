@@ -1,0 +1,781 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1234,6 +1234,12 @@
+ 		if (FIELD_GET(QDMA_DESC_MORE_MASK, desc_ctrl))
+ 			continue;
+ 
++		/* Let the xPON receive observer see QDMA1 frames before GRO. */
++		if (q->qdma == &eth->qdma[1])
++			airoha_soc_bus_rx_notify(q->skb,
++				le32_to_cpu(READ_ONCE(desc->msg0)),
++				le32_to_cpu(READ_ONCE(desc->msg1)));
++
+ 		if (dev && netdev_uses_dsa(netdev)) {
+ 			struct airoha_gdm_port *port = dev->port;
+ 
+@@ -1636,29 +1642,34 @@
+ 			struct netdev_queue *txq;
+ 			u16 qidx = skb_get_queue_mapping(skb);
+ 
+-			/* skb->dev is the pon netdev for data frames, or a
+-			 * protocol control netdev for OAM/OMCI frames.
++			/* QDMA1 xPON injected frames have no netdev TX queue
++			 * and no BQL accounting.
+ 			 */
+-			if (skb->dev->netdev_ops == &airoha_netdev_ops) {
+-				dev = netdev_priv(skb->dev);
+-				if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
+-					if (desc_ctrl & QDMA_DESC_DROP_MASK) {
+-						atomic64_inc(&dev->pon_stats.tx_packets_hw_dropped);
+-					} else {
+-						atomic64_inc(&dev->pon_stats.tx_packets_completed);
+-						atomic64_add(skb->len,
+-							     &dev->pon_stats.tx_bytes_completed);
++			if (!e->xpon) {
++				/* skb->dev is the pon netdev for data frames, or a
++				 * protocol control netdev for OAM/OMCI frames.
++				 */
++				if (skb->dev->netdev_ops == &airoha_netdev_ops) {
++					dev = netdev_priv(skb->dev);
++					if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
++						if (desc_ctrl & QDMA_DESC_DROP_MASK) {
++							atomic64_inc(&dev->pon_stats.tx_packets_hw_dropped);
++						} else {
++							atomic64_inc(&dev->pon_stats.tx_packets_completed);
++							atomic64_add(skb->len,
++								     &dev->pon_stats.tx_bytes_completed);
++						}
+ 					}
+ 				}
+-			}
+ 
+-			txq = skb_get_tx_queue(skb->dev, skb);
+-			if (dev) {
+-				spin_lock_bh(&dev->txq_lock[qidx]);
+-				netdev_tx_completed_queue(txq, 1, skb->len);
+-				spin_unlock_bh(&dev->txq_lock[qidx]);
+-			} else {
+-				netdev_tx_completed_queue(txq, 1, skb->len);
++				txq = skb_get_tx_queue(skb->dev, skb);
++				if (dev) {
++					spin_lock_bh(&dev->txq_lock[qidx]);
++					netdev_tx_completed_queue(txq, 1, skb->len);
++					spin_unlock_bh(&dev->txq_lock[qidx]);
++				} else {
++					netdev_tx_completed_queue(txq, 1, skb->len);
++				}
+ 			}
+ 
+ 			dev_kfree_skb_any(skb);
+@@ -3612,6 +3623,7 @@
+ 
+ 		list_move_tail(&e->list, &tx_list);
+ 		e->skb = i == nr_frags - 1 ? skb : NULL;
++		e->xpon = false;
+ 		e->dma_addr = addr;
+ 		e->dma_len = len;
+ 
+@@ -3739,6 +3751,147 @@
+ 	return airoha_dev_xmit_common(skb, netdev, netdev_priv(netdev), NULL);
+ }
+ 
++int airoha_qdma1_tx_xpon(struct airoha_eth *eth, struct sk_buff *skb,
++			 u16 gem_or_llid, u8 tcont, u8 qid, bool oam, bool nodrop)
++{
++	struct airoha_qdma *qdma = &eth->qdma[1];
++	struct airoha_queue_entry *e;
++	struct airoha_queue *q;
++	LIST_HEAD(tx_list);
++	u32 nr_frags, msg0, msg1, len;
++	int i = 0, ring;
++	void *data;
++	u16 index;
++
++	if (!skb)
++		return -EINVAL;
++
++	if (tcont > FIELD_MAX(QDMA_ETH_TXMSG_CHAN_MASK) ||
++	    qid > FIELD_MAX(QDMA_ETH_TXMSG_QUEUE_MASK)) {
++		dev_kfree_skb_any(skb);
++		return -EINVAL;
++	}
++
++	ring = (tcont % AIROHA_NUM_QOS_CHANNELS) * AIROHA_NUM_QOS_QUEUES + qid;
++	q = &qdma->q_tx[airoha_qdma_get_txq(qdma, ring)];
++	if (!q->ndesc) {
++		dev_kfree_skb_any(skb);
++		return -ENODEV;
++	}
++
++	/*
++	 * Vendor QDMA WAN TX message layout (qdma_wan/qdma_dev_7581.h,
++	 * txMsgWord0_t): GEM port ID/LLID occupies the 16-bit gem_port_id
++	 * field at bits 29:14, which maps to QDMA_ETH_TXMSG_SP_TAG_MASK;
++	 * OAM is bit 8, channel is T-CONT 0..31, queue is 0..7.  txMsgWord1_t
++	 * carries no_drop at bit 31, fport = GDM2 for the xPON path and the
++	 * default 0x7f "no meter" value.
++	 */
++	msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK, tcont) |
++	       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK, qid) |
++	       FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, gem_or_llid) |
++	       (oam ? QDMA_ETH_TXMSG_OAM_MASK : 0);
++	if (skb->ip_summed == CHECKSUM_PARTIAL)
++		msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_TCO_MASK, 1) |
++			FIELD_PREP(QDMA_ETH_TXMSG_UCO_MASK, 1) |
++			FIELD_PREP(QDMA_ETH_TXMSG_ICO_MASK, 1);
++
++	if (skb_is_gso(skb)) {
++		if (skb_cow_head(skb, 0)) {
++			dev_kfree_skb_any(skb);
++			return -ENOMEM;
++		}
++
++		if (skb_shinfo(skb)->gso_type & (SKB_GSO_TCPV4 |
++						 SKB_GSO_TCPV6)) {
++			__be16 csum = cpu_to_be16(skb_shinfo(skb)->gso_size);
++
++			tcp_hdr(skb)->check = (__force __sum16)csum;
++			msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_TSO_MASK, 1);
++		}
++	}
++
++	msg1 = FIELD_PREP(QDMA_ETH_TXMSG_METER_MASK, 0x7f) |
++	       FIELD_PREP(QDMA_ETH_TXMSG_FPORT_MASK, FE_PSE_PORT_GDM2) |
++	       (nodrop ? QDMA_ETH_TXMSG_NO_DROP : 0);
++
++	spin_lock_bh(&q->lock);
++	nr_frags = 1 + skb_shinfo(skb)->nr_frags;
++	if (q->queued + nr_frags >= q->ndesc) {
++		spin_unlock_bh(&q->lock);
++		dev_kfree_skb_any(skb);
++		return -EBUSY;
++	}
++
++	len = skb_headlen(skb);
++	data = skb->data;
++
++	e = list_first_entry(&q->tx_list, struct airoha_queue_entry, list);
++	index = e - q->entry;
++
++	while (true) {
++		struct airoha_qdma_desc *desc = &q->desc[index];
++		skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
++		dma_addr_t addr;
++		u32 val;
++
++		addr = dma_map_single(eth->dev, data, len, DMA_TO_DEVICE);
++		if (unlikely(dma_mapping_error(eth->dev, addr)))
++			goto error_unmap;
++
++		list_move_tail(&e->list, &tx_list);
++		e->skb = i == nr_frags - 1 ? skb : NULL;
++		e->xpon = true;
++		e->dma_addr = addr;
++		e->dma_len = len;
++
++		e = list_first_entry(&q->tx_list, struct airoha_queue_entry,
++				     list);
++		index = e - q->entry;
++
++		val = FIELD_PREP(QDMA_DESC_LEN_MASK, len);
++		if (i < nr_frags - 1)
++			val |= FIELD_PREP(QDMA_DESC_MORE_MASK, 1);
++		WRITE_ONCE(desc->ctrl, cpu_to_le32(val));
++		WRITE_ONCE(desc->addr, cpu_to_le32(addr));
++		val = FIELD_PREP(QDMA_DESC_NEXT_ID_MASK, index);
++		WRITE_ONCE(desc->data, cpu_to_le32(val));
++		WRITE_ONCE(desc->msg0, cpu_to_le32(msg0));
++		WRITE_ONCE(desc->msg1, cpu_to_le32(msg1));
++		WRITE_ONCE(desc->msg2, cpu_to_le32(0xffff));
++
++		if (++i == nr_frags)
++			break;
++
++		data = skb_frag_address(frag);
++		len = skb_frag_size(frag);
++	}
++	q->queued += i;
++
++	skb_tx_timestamp(skb);
++	/* No netdev TX queue/BQL accounting for xPON-injected frames. */
++	airoha_qdma_rmw(qdma, REG_TX_CPU_IDX(ring), TX_RING_CPU_IDX_MASK,
++			FIELD_PREP(TX_RING_CPU_IDX_MASK, index));
++
++	spin_unlock_bh(&q->lock);
++
++	return 0;
++
++error_unmap:
++	list_for_each_entry(e, &tx_list, list) {
++		dma_unmap_single(eth->dev, e->dma_addr, e->dma_len,
++				 DMA_TO_DEVICE);
++		e->dma_addr = 0;
++		e->xpon = false;
++	}
++	list_splice(&tx_list, &q->tx_list);
++
++	spin_unlock_bh(&q->lock);
++	dev_kfree_skb_any(skb);
++
++	return -ENOMEM;
++}
++
+ static void airoha_ethtool_get_drvinfo(struct net_device *netdev,
+ 				       struct ethtool_drvinfo *info)
+ {
+@@ -5714,10 +5867,16 @@
+ 
+ 	airoha_parse_dsa_wan_ports(eth);
+ 
+-	err = airoha_register_gdm_devices(eth);
++	err = airoha_soc_bus_register(eth);
+ 	if (err)
+ 		goto error_napi_stop;
+ 
++	err = airoha_register_gdm_devices(eth);
++	if (err) {
++		airoha_soc_bus_unregister(eth);
++		goto error_napi_stop;
++	}
++
+ 	INIT_WORK(&eth->fe_mac_work, airoha_fe_mac_range_work);
+ 	eth->fe_mac_nb.notifier_call = airoha_fe_mac_netdev_event;
+ 	err = register_netdevice_notifier(&eth->fe_mac_nb);
+@@ -5780,6 +5939,8 @@
+ 	struct airoha_eth *eth = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	airoha_soc_bus_unregister(eth);
++
+ 	unregister_netdevice_notifier(&eth->fe_mac_nb);
+ 	cancel_work_sync(&eth->fe_mac_work);
+ 
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -208,6 +208,8 @@
+ 	};
+ 	dma_addr_t dma_addr;
+ 	u16 dma_len;
++	/* Set for QDMA1 xPON injected frames: completion has no netdev txq. */
++	u8 xpon;
+ };
+ 
+ struct airoha_queue {
+@@ -960,4 +962,12 @@
+ }
+ #endif
+ 
++/* Internal interface to airoha_soc_bus.c (same module). */
++int airoha_qdma1_tx_xpon(struct airoha_eth *eth, struct sk_buff *skb,
++			 u16 gem_or_llid, u8 tcont, u8 qid, bool oam,
++			 bool nodrop);
++void airoha_soc_bus_rx_notify(struct sk_buff *skb, u32 meta0, u32 meta1);
++int airoha_soc_bus_register(struct airoha_eth *eth);
++void airoha_soc_bus_unregister(struct airoha_eth *eth);
++
+ #endif /* AIROHA_ETH_H */
+diff --git a/drivers/net/ethernet/airoha/Kconfig b/drivers/net/ethernet/airoha/Kconfig
+--- a/drivers/net/ethernet/airoha/Kconfig
++++ b/drivers/net/ethernet/airoha/Kconfig
+@@ -33,6 +33,14 @@
+ 	  Export the legacy FE, QDMA and PPE multicast interfaces required by
+ 	  the vendor EN7581 xPON modules. Keep this disabled on non-PON boards.
+ 
++config AIROHA_SOC_BUS_EXPORT
++	bool
++	default y
++	help
++	  Export a minimal read-only Airoha SoC bus handle, the RCU-protected
++	  xPON dataplane ops registry and the QDMA1 xPON hooks for out-of-tree
++	  Airoha offload modules.
++
+ config NET_AIROHA_FLOW_STATS
+ 	default y
+ 	bool "Airoha flow stats"
+diff --git a/drivers/net/ethernet/airoha/Makefile b/drivers/net/ethernet/airoha/Makefile
+--- a/drivers/net/ethernet/airoha/Makefile
++++ b/drivers/net/ethernet/airoha/Makefile
+@@ -4,6 +4,6 @@
+ #
+ 
+ obj-$(CONFIG_NET_AIROHA) += airoha-eth.o
+-airoha-eth-y := airoha_eth.o airoha_ppe.o
++airoha-eth-y := airoha_eth.o airoha_ppe.o airoha_soc_bus.o
+ airoha-eth-$(CONFIG_DEBUG_FS) += airoha_ppe_debugfs.o
+ obj-$(CONFIG_NET_AIROHA_NPU) += airoha_npu.o
+diff --git a/drivers/net/ethernet/airoha/airoha_soc_bus.c b/drivers/net/ethernet/airoha/airoha_soc_bus.c
+--- /dev/null
++++ b/drivers/net/ethernet/airoha/airoha_soc_bus.c
+@@ -0,0 +1,299 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal Airoha SoC bus export and RCU-protected xPON dataplane registry.
++ *
++ * The bus handle is filled from the existing Airoha Ethernet driver during
++ * probe and cleared during remove.  Out-of-tree offload modules use
++ * airoha_soc_bus_get()/airoha_soc_bus_put() around accesses to the read-only
++ * register/DMA resources, the QDMA1 xPON hooks and the xPON DP ops table.
++ */
++
++#define AIROHA_SOC_BUS_INTERNAL
++
++#include <linux/airoha_soc_bus.h>
++#include <linux/export.h>
++#include <linux/mutex.h>
++#include <linux/rcupdate.h>
++#include <linux/refcount.h>
++#include <linux/slab.h>
++#include <linux/wait.h>
++
++#include "airoha_eth.h"
++
++struct airoha_soc_bus_rx {
++	void (*cb)(struct sk_buff *skb, u32 meta0, u32 meta1, void *ctx);
++	void *ctx;
++	struct rcu_head rcu;
++};
++
++static DEFINE_MUTEX(airoha_soc_bus_lock);
++static DECLARE_WAIT_QUEUE_HEAD(airoha_soc_bus_wait);
++static struct airoha_soc_bus_export airoha_soc_bus;
++static struct airoha_eth *airoha_soc_bus_eth;
++static refcount_t airoha_soc_bus_refs;
++static bool airoha_soc_bus_registered;
++static struct airoha_soc_bus_rx __rcu *airoha_soc_bus_rx_cb;
++
++static int airoha_soc_bus_qdma1_tx_xpon(struct sk_buff *skb,
++					u16 gem_or_llid, u8 tcont,
++					u8 qid, bool oam, bool nodrop)
++{
++	struct airoha_eth *eth = READ_ONCE(airoha_soc_bus_eth);
++
++	if (!eth) {
++		dev_kfree_skb_any(skb);
++		return -ENODEV;
++	}
++
++	return airoha_qdma1_tx_xpon(eth, skb, gem_or_llid, tcont, qid,
++				    oam, nodrop);
++}
++
++static int
++airoha_soc_bus_qdma1_rx_register(void (*cb)(struct sk_buff *skb, u32 meta0,
++					    u32 meta1, void *ctx),
++				 void *ctx)
++{
++	struct airoha_soc_bus_rx *rx;
++	int ret = 0;
++
++	if (!cb)
++		return -EINVAL;
++
++	rx = kzalloc(sizeof(*rx), GFP_KERNEL);
++	if (!rx)
++		return -ENOMEM;
++
++	rx->cb = cb;
++	rx->ctx = ctx;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (!airoha_soc_bus_registered) {
++		ret = -ENODEV;
++	} else if (rcu_access_pointer(airoha_soc_bus_rx_cb)) {
++		ret = -EBUSY;
++	} else {
++		rcu_assign_pointer(airoha_soc_bus_rx_cb, rx);
++	}
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	if (ret)
++		kfree(rx);
++
++	return ret;
++}
++
++static void airoha_soc_bus_qdma1_rx_unregister(void *ctx)
++{
++	struct airoha_soc_bus_rx *rx;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	rx = rcu_dereference_protected(airoha_soc_bus_rx_cb,
++				       lockdep_is_held(&airoha_soc_bus_lock));
++	if (!rx || rx->ctx != ctx) {
++		mutex_unlock(&airoha_soc_bus_lock);
++		return;
++	}
++	rcu_assign_pointer(airoha_soc_bus_rx_cb, NULL);
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	synchronize_rcu();
++	kfree(rx);
++}
++
++void airoha_soc_bus_rx_notify(struct sk_buff *skb, u32 meta0, u32 meta1)
++{
++	struct airoha_soc_bus_rx *rx;
++
++	rcu_read_lock();
++	rx = rcu_dereference(airoha_soc_bus_rx_cb);
++	if (rx)
++		rx->cb(skb, meta0, meta1, rx->ctx);
++	rcu_read_unlock();
++}
++
++const struct airoha_soc_bus_export *airoha_soc_bus_get(void)
++{
++	const struct airoha_soc_bus_export *bus = NULL;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (airoha_soc_bus_registered) {
++		refcount_inc(&airoha_soc_bus_refs);
++		bus = &airoha_soc_bus;
++	}
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	return bus;
++}
++EXPORT_SYMBOL_GPL(airoha_soc_bus_get);
++
++void airoha_soc_bus_put(const struct airoha_soc_bus_export *bus)
++{
++	if (bus != &airoha_soc_bus)
++		return;
++
++	if (refcount_dec_and_test(&airoha_soc_bus_refs))
++		wake_up_all(&airoha_soc_bus_wait);
++}
++EXPORT_SYMBOL_GPL(airoha_soc_bus_put);
++
++int airoha_register_xpon_dp_ops(struct airoha_xpon_dp_ops *ops)
++{
++	int ret = 0;
++
++	if (!ops || ops->abi_version != AIROHA_XPON_DP_ABI_V1)
++		return -EINVAL;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (rcu_access_pointer(airoha_soc_bus.xpon_dp_ops))
++		ret = -EBUSY;
++	else
++		rcu_assign_pointer(airoha_soc_bus.xpon_dp_ops, ops);
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(airoha_register_xpon_dp_ops);
++
++void airoha_unregister_xpon_dp_ops(struct airoha_xpon_dp_ops *ops)
++{
++	bool removed = false;
++
++	if (!ops)
++		return;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (rcu_access_pointer(airoha_soc_bus.xpon_dp_ops) == ops) {
++		rcu_assign_pointer(airoha_soc_bus.xpon_dp_ops, NULL);
++		removed = true;
++	}
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	if (removed)
++		synchronize_rcu();
++}
++EXPORT_SYMBOL_GPL(airoha_unregister_xpon_dp_ops);
++
++struct airoha_xpon_dp_ops *airoha_get_xpon_dp_ops(void)
++{
++	return rcu_dereference(airoha_soc_bus.xpon_dp_ops);
++}
++EXPORT_SYMBOL_GPL(airoha_get_xpon_dp_ops);
++
++int airoha_soc_bus_register(struct airoha_eth *eth)
++{
++	int ret = 0;
++
++	if (!eth || !eth->fe_regs || !eth->qdma[0].regs ||
++	    !eth->qdma[1].regs)
++		return -EINVAL;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (airoha_soc_bus_registered) {
++		ret = airoha_soc_bus_eth == eth ? 0 : -EBUSY;
++		goto unlock;
++	}
++
++	airoha_soc_bus.abi_version = AIROHA_SOC_BUS_ABI_VERSION;
++	airoha_soc_bus.sizeof_bus = sizeof(airoha_soc_bus);
++	airoha_soc_bus.fe_base = eth->fe_regs;
++	airoha_soc_bus.qdma0_base = eth->qdma[0].regs;
++	airoha_soc_bus.qdma1_base = eth->qdma[1].regs;
++	airoha_soc_bus.dma_dev = eth->dev;
++	airoha_soc_bus.qdma1_tx_xpon = airoha_soc_bus_qdma1_tx_xpon;
++	airoha_soc_bus.qdma1_rx_register = airoha_soc_bus_qdma1_rx_register;
++	airoha_soc_bus.qdma1_rx_unregister =
++		airoha_soc_bus_qdma1_rx_unregister;
++
++	WRITE_ONCE(airoha_soc_bus_eth, eth);
++	refcount_set(&airoha_soc_bus_refs, 1);
++	airoha_soc_bus_registered = true;
++unlock:
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	return ret;
++}
++
++void airoha_soc_bus_unregister(struct airoha_eth *eth)
++{
++	struct airoha_soc_bus_rx *rx;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (!airoha_soc_bus_registered || airoha_soc_bus_eth != eth) {
++		mutex_unlock(&airoha_soc_bus_lock);
++		return;
++	}
++
++	airoha_soc_bus_registered = false;
++	/* Prevent any get() from handing out a new reference. */
++	rx = rcu_dereference_protected(airoha_soc_bus_rx_cb,
++				       lockdep_is_held(&airoha_soc_bus_lock));
++	rcu_assign_pointer(airoha_soc_bus_rx_cb, NULL);
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	if (rx) {
++		synchronize_rcu();
++		kfree(rx);
++	}
++
++	/* Drop the registration reference, then wait for outstanding users. */
++	if (refcount_dec_and_test(&airoha_soc_bus_refs))
++		wake_up_all(&airoha_soc_bus_wait);
++
++	wait_event(airoha_soc_bus_wait,
++		   refcount_read(&airoha_soc_bus_refs) == 0);
++
++	mutex_lock(&airoha_soc_bus_lock);
++	airoha_soc_bus.fe_base = NULL;
++	airoha_soc_bus.qdma0_base = NULL;
++	airoha_soc_bus.qdma1_base = NULL;
++	airoha_soc_bus.dma_dev = NULL;
++	airoha_soc_bus.qdma1_tx_xpon = NULL;
++	airoha_soc_bus.qdma1_rx_register = NULL;
++	airoha_soc_bus.qdma1_rx_unregister = NULL;
++	WRITE_ONCE(airoha_soc_bus_eth, NULL);
++	mutex_unlock(&airoha_soc_bus_lock);
++}
++
++int airoha_register_wfo_dp_ops(struct airoha_wfo_dp_ops *ops)
++{
++	int ret = 0;
++
++	if (!ops || ops->abi_version != AIROHA_WFO_DP_ABI_VERSION)
++		return -EINVAL;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (rcu_access_pointer(airoha_soc_bus.wfo_dp_ops))
++		ret = -EBUSY;
++	else
++		rcu_assign_pointer(airoha_soc_bus.wfo_dp_ops, ops);
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(airoha_register_wfo_dp_ops);
++
++void airoha_unregister_wfo_dp_ops(struct airoha_wfo_dp_ops *ops)
++{
++	bool removed = false;
++
++	if (!ops)
++		return;
++
++	mutex_lock(&airoha_soc_bus_lock);
++	if (rcu_access_pointer(airoha_soc_bus.wfo_dp_ops) == ops) {
++		rcu_assign_pointer(airoha_soc_bus.wfo_dp_ops, NULL);
++		removed = true;
++	}
++	mutex_unlock(&airoha_soc_bus_lock);
++
++	if (removed)
++		synchronize_rcu();
++}
++EXPORT_SYMBOL_GPL(airoha_unregister_wfo_dp_ops);
++
++struct airoha_wfo_dp_ops *airoha_get_wfo_dp_ops(void)
++{
++	return rcu_dereference(airoha_soc_bus.wfo_dp_ops);
++}
++EXPORT_SYMBOL_GPL(airoha_get_wfo_dp_ops);
+diff --git a/include/linux/airoha_soc_bus.h b/include/linux/airoha_soc_bus.h
+--- /dev/null
++++ b/include/linux/airoha_soc_bus.h
+@@ -0,0 +1,167 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Minimal, read-only Airoha SoC bus hand-off exported by the thin Linux
++ * host patch.  Out-of-tree drivers obtain this handle instead of reaching
++ * into struct airoha_eth or duplicating MMIO mappings.
++ *
++ * Keep the public structures below in sync with
++ * airoha-soc-specs/include/airoha_soc_bus_export.h.
++ */
++#ifndef _LINUX_AIROHA_SOC_BUS_H
++#define _LINUX_AIROHA_SOC_BUS_H
++
++#include <linux/kconfig.h>
++#include <linux/types.h>
++#include <linux/device.h>
++#include <linux/skbuff.h>
++#include <linux/rcupdate.h>
++#include <linux/errno.h>
++
++#define AIROHA_SOC_BUS_ABI_VERSION 0x20261217U
++
++enum airoha_pon_mode {
++	AIROHA_PON_OFF         = 0,
++	AIROHA_PON_GPON        = 1,
++	AIROHA_PON_XGPON       = 2, /* 10G/2.5G Asymmetric ITU-T G.987 */
++	AIROHA_PON_XGSPON      = 3, /* 10G/10G Symmetric ITU-T G.9807 */
++	AIROHA_PON_EPON_1G     = 4,
++	AIROHA_PON_10GEPON_ASY = 5, /* 10G/1G IEEE 802.3av */
++	AIROHA_PON_10GEPON_SYM = 6, /* 10G/10G IEEE 802.3av */
++};
++
++struct airoha_pon_egress_target {
++	u16 gem_or_llid;	/* 12-bit GEM-ID or EPON LLID */
++	u8 tcont_channel;	/* QDMA1 channel 0..31 mapped to Alloc-ID */
++	u8 default_qid;		/* QDMA1 queue 0..7 */
++	u16 ani_vid;		/* outer PON VLAN ID */
++	u16 ani_tpid;		/* 0x8100 or 0x88a8 */
++	u8 pbit_override;	/* 0..7 or 0xFF (inherit) */
++	bool valid;
++};
++
++#define AIROHA_SOC_BUS_HAS_WFO_STUB 1
++#define AIROHA_WFO_DP_ABI_VERSION 0x20261219U
++
++enum airoha_wfo_backend_family {
++	AIROHA_WFO_BACKEND_NONE    = 0,
++	AIROHA_WFO_BACKEND_GENERIC = 1,
++	AIROHA_WFO_BACKEND_KITE    = 2,
++	AIROHA_WFO_BACKEND_EAGLE   = 3,
++};
++
++struct airoha_wfo_dp_ops {
++	u32 abi_version;
++	enum airoha_wfo_backend_family backend_family;
++	u32 caps;
++
++	int (*sta_add)(u16 wcid, u32 flags, u32 limit_frames);
++	int (*sta_del)(u16 wcid);
++	int (*tx_done)(u16 wcid, u32 frames);
++	int (*tx_submit)(u16 wcid, u32 cookie, dma_addr_t data,
++			 u32 len, u32 flags);
++	int (*rx_submit)(u16 wcid, u32 cookie, dma_addr_t data,
++			 u32 len, u32 flags);
++	u32 (*get_caps)(void);
++};
++
++struct airoha_xpon_dp_ops {
++	u32 abi_version;
++	enum airoha_pon_mode (*get_active_mode)(void);
++	int (*resolve_egress)(const struct net_device *wan_dev, u16 uni_vid,
++			      u8 dscp, struct airoha_pon_egress_target *out);
++	int (*purge_ppe_by_tcont)(u8 tcont_channel);
++};
++
++#define AIROHA_XPON_DP_ABI_V1 0x20261217U
++
++struct airoha_soc_bus_export {
++	u32 abi_version;
++	u32 sizeof_bus;
++
++	void __iomem *fe_base;
++	void __iomem *qdma0_base;
++	void __iomem *qdma1_base;
++	struct device *dma_dev;
++
++	/*
++	 * QDMA1 (WAN/PON) transmit hook.  The hook consumes skb: it is freed
++	 * on queueing completion or immediately on a negative error return.
++	 * On success the skb stays owned by the host TX ring until the
++	 * descriptor is completed.  nodrop must be set for OMCI, PLOAM,
++	 * MPCP, OAM, PPPoE discovery/LCP, ARP/ND and DHCP control traffic.
++	 */
++	int (*qdma1_tx_xpon)(struct sk_buff *skb, u16 gem_or_llid, u8 tcont,
++			     u8 qid, bool oam, bool nodrop);
++
++	/*
++	 * Optional xPON receive observer.  The host driver invokes the
++	 * callback after the packet is dequeued but before it is handed to
++	 * the network stack.  The callback must not sleep and must not
++	 * consume the skb.  The opaque context is returned on unregister.
++	 */
++	int (*qdma1_rx_register)(void (*cb)(struct sk_buff *skb, u32 meta0,
++					    u32 meta1, void *ctx), void *ctx);
++	void (*qdma1_rx_unregister)(void *ctx);
++
++	/* RCU-protected xPON dataplane table. Read via airoha_get_xpon_dp_ops(). */
++	struct airoha_xpon_dp_ops __rcu *xpon_dp_ops;
++
++	/* RCU-protected WFO dataplane stub. Read via airoha_get_wfo_dp_ops(). */
++	struct airoha_wfo_dp_ops __rcu *wfo_dp_ops;
++};
++
++#if IS_ENABLED(CONFIG_AIROHA_SOC_BUS_EXPORT) || defined(AIROHA_SOC_BUS_INTERNAL)
++
++const struct airoha_soc_bus_export *airoha_soc_bus_get(void);
++void airoha_soc_bus_put(const struct airoha_soc_bus_export *bus);
++
++int airoha_register_xpon_dp_ops(struct airoha_xpon_dp_ops *ops);
++void airoha_unregister_xpon_dp_ops(struct airoha_xpon_dp_ops *ops);
++struct airoha_xpon_dp_ops *airoha_get_xpon_dp_ops(void);
++
++int airoha_register_wfo_dp_ops(struct airoha_wfo_dp_ops *ops);
++void airoha_unregister_wfo_dp_ops(struct airoha_wfo_dp_ops *ops);
++struct airoha_wfo_dp_ops *airoha_get_wfo_dp_ops(void);
++
++#else
++
++static inline const struct airoha_soc_bus_export *airoha_soc_bus_get(void)
++{
++	return NULL;
++}
++
++static inline void airoha_soc_bus_put(const struct airoha_soc_bus_export *bus)
++{
++}
++
++static inline int airoha_register_xpon_dp_ops(struct airoha_xpon_dp_ops *ops)
++{
++	return -ENODEV;
++}
++
++static inline void airoha_unregister_xpon_dp_ops(struct airoha_xpon_dp_ops *ops)
++{
++}
++
++static inline struct airoha_xpon_dp_ops *airoha_get_xpon_dp_ops(void)
++{
++	return NULL;
++}
++
++static inline int airoha_register_wfo_dp_ops(struct airoha_wfo_dp_ops *ops)
++{
++	return -ENODEV;
++}
++
++static inline void airoha_unregister_wfo_dp_ops(struct airoha_wfo_dp_ops *ops)
++{
++}
++
++static inline struct airoha_wfo_dp_ops *airoha_get_wfo_dp_ops(void)
++{
++	return NULL;
++}
++
++#endif
++
++#endif /* _LINUX_AIROHA_SOC_BUS_H */

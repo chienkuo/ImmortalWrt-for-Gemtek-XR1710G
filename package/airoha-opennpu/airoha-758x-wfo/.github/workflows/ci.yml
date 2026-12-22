@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: WFO Clean-Room & Unit Test CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enforce Zero Binary Assets
+        run: |
+          BAD=$(find . -path ./.git -prune -o -type f \( -name "*.bin" -o -name "*.elf" -o -name "*.fw" -o -name "*.o" -o -name "*.ko" \) -print)
+          if [ -n "$BAD" ]; then
+            echo "Binary asset found: $BAD" >&2
+            exit 1
+          fi
+
+      - name: Run WFO Backend Stub & CoDel Unit Tests
+        run: |
+          make -C tests clean run
+          make -C tests clean
