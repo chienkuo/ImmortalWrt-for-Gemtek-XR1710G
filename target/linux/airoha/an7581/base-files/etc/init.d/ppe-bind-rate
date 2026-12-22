@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# Set PPE bind thresholds early (after S10boot mounts debugfs, before S95 rc.local).
+
+START=11
+
+boot() {
+	# Lazy PPE hw_init runs on first offload and reloads bind_rate from the
+	# module parameter; keep it at 2 so a later setup cannot reset 2/2 to 30/30.
+	[ -w /sys/module/airoha_eth/parameters/ppe_bind_rate ] && echo 2 > /sys/module/airoha_eth/parameters/ppe_bind_rate
+	[ -e /sys/kernel/debug/ppe/bind_rate ] && echo "2 2" > /sys/kernel/debug/ppe/bind_rate
+}
+
+start() {
+	boot
+}
