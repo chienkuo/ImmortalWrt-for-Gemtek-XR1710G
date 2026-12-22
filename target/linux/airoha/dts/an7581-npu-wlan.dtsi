@@ -23,12 +23,20 @@
 
 	npu_txbufid: npu-txbufid@90c00000 {
 		no-map;
-		reg = <0x0 0x90c00000 0x0 0x6800>;
+		/*
+		 * The AN7581 MT7996 NPU firmware clears 0xe000 bytes (28672
+		 * halfword token states, 16K HW token mode) at this base as soon
+		 * as WLAN_FUNC_SET_WAIT_TX_BUF_CHECK_ADDR is sent.  The legacy
+		 * 0x6800 reservation lets that clear overwrite the first 0x7800
+		 * bytes of npu_ba (see 939-net-airoha-npu-validate-wlan-tx-bufid
+		 * -reservation.patch), so reserve the full 0xe000 and move ba.
+		 */
+		reg = <0x0 0x90c00000 0x0 0xe000>;
 	};
 
-	npu_ba: npu-ba@90c06800 {
+	npu_ba: npu-ba@90c0e000 {
 		no-map;
-		reg = <0x0 0x90c06800 0x0 0x200000>;
+		reg = <0x0 0x90c0e000 0x0 0x200000>;
 	};
 
 	/*
