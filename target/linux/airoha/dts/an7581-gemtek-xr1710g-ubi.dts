@@ -313,7 +313,38 @@
 };
 
 &npu {
-	status = "okay";
+	/* Standalone PPE: keep the mainline airoha_npu driver out of the way.
+	 * The NPU is driven by the clean-room kmod-airoha-npu via npu@1e800000.
+	 */
+	status = "disabled";
+};
+
+&{/soc} {
+	/* Clean-room OpenNPU host driver (kmod-airoha-npu).  The compatible is
+	 * only matched by airoha_npu_clean.ko, not by the mainline driver.
+	 */
+	npu_clean: npu@1e800000 {
+		compatible = "airoha,an7581-npu";
+		reg = <0x0 0x1e800000 0x0 0x78000>;
+		interrupts = <GIC_SPI 125 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 135 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 136 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 137 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 120 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 122 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 123 IRQ_TYPE_LEVEL_HIGH>;
+		memory-region = <&npu_binary>;
+		memory-region-names = "binary";
+		status = "okay";
+	};
 };
 &afe {
 	status = "disabled";

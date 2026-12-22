@@ -1,0 +1,112 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -794,6 +794,7 @@
+ 	atomic64_t drop[__AIROHA_PPE_DROP_MAX];
+ 
+ 	struct dentry *debugfs_dir;
++	bool standalone;
+ };
+ 
+ struct airoha_eth_soc_data {
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -327,6 +327,21 @@
+ 	return valid;
+ }
+ 
++static bool airoha_ppe_npu_expected(struct airoha_eth *eth)
++{
++	struct device_node *np;
++	bool avail;
++
++	np = of_parse_phandle(eth->dev->of_node, "airoha,npu", 0);
++	if (!np)
++		return false;
++
++	avail = of_device_is_available(np);
++	of_node_put(np);
++
++	return avail;
++}
++
+ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+ {
+ 	u32 sram_ppe_num_data_entries = PPE_SRAM_NUM_ENTRIES, sram_num_entries;
+@@ -425,7 +440,8 @@
+ 		 * for the configured delay.
+ 		 */
+ 		airoha_fe_wr(eth, REG_PPE_UNBIND_AGE(i),
+-			     FIELD_PREP(PPE_UNBIND_AGE_MIN_PACKETS_MASK, 1000) |
++			     FIELD_PREP(PPE_UNBIND_AGE_MIN_PACKETS_MASK,
++					ppe->standalone ? 30 : 1000) |
+ 			     FIELD_PREP(PPE_UNBIND_AGE_DELTA_MASK, 3));
+ 
+ 		airoha_fe_rmw(eth, REG_PPE_BIND_RATE(i),
+@@ -437,6 +453,21 @@
+ 		airoha_fe_wr(eth, REG_PPE_HASH_SEED(i), PPE_HASH_SEED);
+ 		airoha_fe_clear(eth, REG_PPE_PPE_FLOW_CFG(i),
+ 				PPE_FLOW_CFG_IP6_6RD_MASK);
++		if (ppe->standalone) {
++			airoha_fe_set(eth, REG_PPE_PPE_FLOW_CFG(i),
++				      PPE_FLOW_CFG_IP4_DSLITE_MASK |
++				      PPE_FLOW_CFG_IP4_NAPT_MASK |
++				      PPE_FLOW_CFG_IP4_NAT_MASK |
++				      PPE_FLOW_CFG_IP6_5T_ROUTE_MASK |
++				      PPE_FLOW_CFG_IP6_3T_ROUTE_MASK |
++				      PPE_FLOW_CFG_IP4_UDP_FRAG_MASK |
++				      PPE_FLOW_CFG_IP4_TCP_FRAG_MASK);
++			airoha_fe_set(eth, REG_PPE_GLO_CFG(i),
++				      PPE_GLO_CFG_TTL_DROP_MASK |
++				      PPE_GLO_CFG_IP4_CS_DROP_MASK |
++				      PPE_GLO_CFG_IP4_L4_CS_DROP_MASK |
++				      PPE_GLO_CFG_EN_MASK);
++		}
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
+@@ -1267,12 +1298,12 @@
+ 	rcu_read_lock();
+ 
+ 	npu = rcu_dereference(eth->npu);
+-	if (!npu) {
++	if (!npu && !ppe->standalone) {
+ 		err = -ENODEV;
+ 		goto unlock;
+ 	}
+ 
+-	if (!rx_wlan)
++	if (npu && !rx_wlan)
+ 		airoha_ppe_foe_flow_stats_update(ppe, npu, hwe, hash);
+ 
+ 	if (hash < sram_num_entries)
+@@ -2404,7 +2435,7 @@
+ 							     &pon_egress, &slot);
+ 
+ 	spin_lock_bh(&ppe_lock);
+-	if (!rcu_access_pointer(ppe->eth->npu) ||
++	if ((!rcu_access_pointer(ppe->eth->npu) && !ppe->standalone) ||
+ 	    ppe->bridge_stopping || airoha_ppe_bridge_slot_retiring(ppe, hash))
+ 		goto unlock;
+ 
+@@ -3226,7 +3257,7 @@
+ 
+ 	mutex_lock(&flow_offload_mutex);
+ 
+-	if (!eth->npu)
++	if (!eth->npu && !ppe->standalone)
+ 		err = airoha_ppe_offload_setup(eth);
+ 	if (!err)
+ 		err = airoha_ppe_flow_offload_cmd(eth, type_data);
+@@ -3461,6 +3492,10 @@
+ 	if (err)
+ 		goto error_fdb;
+ 
++	ppe->standalone = !airoha_ppe_npu_expected(eth);
++	if (ppe->standalone)
++		airoha_ppe_hw_init(ppe);
++
+ 	return 0;
+ 
+ error_fdb:
