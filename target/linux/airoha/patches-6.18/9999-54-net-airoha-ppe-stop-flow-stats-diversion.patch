@@ -1,0 +1,21 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 08754f4..bf842d9 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1045,6 +1045,16 @@ static void airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
+ 	if (!npu->stats)
+ 		return;
+ 
++	/* Never redirect PPE-offloaded flows to PSE port 6 (CDM3 / NPU).
++	 * On EN7581 firmware 1456.62 the NPU flow-stats consumer stalls on
++	 * bursty traffic, the stuck port-6 OQ fills the whole PSE shared
++	 * buffer and every accelerated flow is stuck behind it until a
++	 * reboot. Keep hardware offload on the native egress path: PPE
++	 * still forwards at line rate in hardware, only the optional per
++	 * flow NPU counters are not updated.
++	 */
++	return;
++
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries < 0)
+ 		return;

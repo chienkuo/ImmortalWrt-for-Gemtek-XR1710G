@@ -1,0 +1,290 @@
+diff --git a/include/net/netfilter/nf_flow_table.h b/include/net/netfilter/nf_flow_table.h
+index a4ec81a..07eeeb4 100644
+--- a/include/net/netfilter/nf_flow_table.h
++++ b/include/net/netfilter/nf_flow_table.h
+@@ -116,7 +116,7 @@ enum flow_offload_xmit_type {
+ 	FLOW_OFFLOAD_XMIT_TC,
+ };
+ 
+-#define NF_FLOW_TABLE_ENCAP_MAX		2
++#define NF_FLOW_TABLE_ENCAP_MAX		3
+ 
+ struct flow_offload_tuple {
+ 	union {
+@@ -146,11 +146,11 @@ struct flow_offload_tuple {
+ 
+ 	u8				dir:2,
+ 					xmit_type:3,
+-					encap_num:2,
+-					bridge_path:1,
++					encap_num:3;
++	u8				bridge_path:1,
+ 					bridge_vlan:1,
+ 					port_vlans:2,
+-					in_vlan_ingress:2;
++					in_vlan_ingress:3;
+ 	u16				mtu;
+ 	u8				dscp;
+ 	union {
+@@ -223,8 +223,8 @@ struct nf_flow_route {
+ 				u16		id;
+ 				__be16		proto;
+ 			} encap[NF_FLOW_TABLE_ENCAP_MAX];
+-			u8			num_encaps:2,
+-						ingress_vlans:2;
++			u8			num_encaps:3,
++						ingress_vlans:3;
+ 		} in;
+ 		struct {
+ 			u32			ifindex;
+diff --git a/net/netfilter/nf_flow_table_inet.c b/net/netfilter/nf_flow_table_inet.c
+index 301e986..b355828 100644
+--- a/net/netfilter/nf_flow_table_inet.c
++++ b/net/netfilter/nf_flow_table_inet.c
+@@ -12,24 +12,48 @@ static unsigned int
+ nf_flow_offload_inet_hook(void *priv, struct sk_buff *skb,
+ 			  const struct nf_hook_state *state)
+ {
+-	struct vlan_ethhdr *veth;
+-	__be16 proto;
+-
+-	switch (skb->protocol) {
+-	case htons(ETH_P_8021Q):
+-	case htons(ETH_P_8021AD):
+-		if (!pskb_may_pull(skb, skb_mac_offset(skb) + sizeof(*veth)))
+-			return NF_ACCEPT;
+-
+-		veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+-		proto = veth->h_vlan_encapsulated_proto;
+-		break;
+-	case htons(ETH_P_PPP_SES):
+-		if (!nf_flow_pppoe_proto(skb, &proto))
+-			return NF_ACCEPT;
+-		break;
+-	default:
+-		proto = skb->protocol;
++	const struct vlan_hdr *vh;
++	const struct pppoe_hdr *ph;
++	__be16 proto = skb->protocol;
++	__be16 ppp_proto;
++	u32 off = 0;
++	int depth;
++
++	/* Peel up to NF_FLOW_TABLE_ENCAP_MAX headers (VLAN tags and PPPoE)
++	 * to find the L3 protocol, matching the tuple parser in
++	 * nf_flow_table_ip.c. The outer VLAN may already sit in the skb
++	 * metadata (skb_vlan_untag() ran before the ingress hook), so the
++	 * protocol chain starts at skb->protocol and skb->data.
++	 */
++	for (depth = 0; depth < NF_FLOW_TABLE_ENCAP_MAX; depth++) {
++		if (proto == htons(ETH_P_8021Q) || proto == htons(ETH_P_8021AD)) {
++			if (!pskb_may_pull(skb, off + sizeof(*vh)))
++				return NF_ACCEPT;
++
++			vh = (const struct vlan_hdr *)(skb_network_header(skb) + off);
++			proto = vh->h_vlan_encapsulated_proto;
++			off += VLAN_HLEN;
++			continue;
++		}
++		if (proto == htons(ETH_P_PPP_SES)) {
++			if (!pskb_may_pull(skb, off + PPPOE_SES_HLEN))
++				return NF_ACCEPT;
++
++			ph = (const struct pppoe_hdr *)(skb_network_header(skb) + off);
++			memcpy(&ppp_proto, (const u8 *)ph + sizeof(*ph),
++			       sizeof(ppp_proto));
++			switch (ppp_proto) {
++			case htons(PPP_IP):
++				proto = htons(ETH_P_IP);
++				break;
++			case htons(PPP_IPV6):
++				proto = htons(ETH_P_IPV6);
++				break;
++			default:
++				return NF_ACCEPT;
++			}
++			break;
++		}
+ 		break;
+ 	}
+ 
+diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
+index 173fb62..b7d8b72 100644
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -152,31 +152,86 @@ static bool ip_has_options(unsigned int thoff)
+ 	return thoff != sizeof(struct iphdr);
+ }
+ 
+-static void nf_flow_tuple_encap(struct sk_buff *skb,
+-				struct flow_offload_tuple *tuple)
++/* Parse the encapsulation headers in front of the L3 header. Up to
++ * NF_FLOW_TABLE_ENCAP_MAX layers (e.g. two VLAN tags and PPPoE) are
++ * supported. When @tuple is given, record the found encapsulations from
++ * the outermost to the innermost one. Return the inner L3 protocol, or
++ * 0 when the chain cannot be parsed.
++ */
++static __be16 nf_flow_skb_parse_encap(struct sk_buff *skb,
++				      struct flow_offload_tuple *tuple,
++				      u32 *offset)
+ {
+-	struct vlan_ethhdr *veth;
+-	struct pppoe_hdr *phdr;
++	const struct vlan_hdr *vh;
++	const struct pppoe_hdr *ph;
++	__be16 proto = skb->protocol;
++	__be16 ppp_proto;
++	u32 off = 0;
+ 	int i = 0;
+ 
+ 	if (skb_vlan_tag_present(skb)) {
+-		tuple->encap[i].id = skb_vlan_tag_get_id(skb);
+-		tuple->encap[i].proto = skb->vlan_proto;
++		if (tuple) {
++			tuple->encap[i].id = skb_vlan_tag_get_id(skb);
++			tuple->encap[i].proto = skb->vlan_proto;
++		}
+ 		i++;
+ 	}
+-	switch (skb->protocol) {
+-	case htons(ETH_P_8021Q):
+-	case htons(ETH_P_8021AD):
+-		veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+-		tuple->encap[i].id = ntohs(veth->h_vlan_TCI) & VLAN_VID_MASK;
+-		tuple->encap[i].proto = skb->protocol;
+-		break;
+-	case htons(ETH_P_PPP_SES):
+-		phdr = (struct pppoe_hdr *)skb_network_header(skb);
+-		tuple->encap[i].id = ntohs(phdr->sid);
+-		tuple->encap[i].proto = skb->protocol;
++
++	for (;;) {
++		if (proto == htons(ETH_P_8021Q) || proto == htons(ETH_P_8021AD)) {
++			if (i >= NF_FLOW_TABLE_ENCAP_MAX)
++				return 0;
++			if (!pskb_may_pull(skb, off + sizeof(*vh)))
++				return 0;
++			vh = (const struct vlan_hdr *)(skb_network_header(skb) + off);
++			if (tuple) {
++				tuple->encap[i].id = ntohs(vh->h_vlan_TCI) & VLAN_VID_MASK;
++				tuple->encap[i].proto = proto;
++			}
++			i++;
++			proto = vh->h_vlan_encapsulated_proto;
++			off += VLAN_HLEN;
++			continue;
++		}
++		if (proto == htons(ETH_P_PPP_SES)) {
++			if (i >= NF_FLOW_TABLE_ENCAP_MAX)
++				return 0;
++			if (!pskb_may_pull(skb, off + PPPOE_SES_HLEN))
++				return 0;
++			ph = (const struct pppoe_hdr *)(skb_network_header(skb) + off);
++			memcpy(&ppp_proto, (const u8 *)ph + sizeof(*ph),
++			       sizeof(ppp_proto));
++			if (tuple) {
++				tuple->encap[i].id = ntohs(ph->sid);
++				tuple->encap[i].proto = htons(ETH_P_PPP_SES);
++			}
++			i++;
++			switch (ppp_proto) {
++			case htons(PPP_IP):
++				proto = htons(ETH_P_IP);
++				break;
++			case htons(PPP_IPV6):
++				proto = htons(ETH_P_IPV6);
++				break;
++			default:
++				return 0;
++			}
++			off += PPPOE_SES_HLEN;
++			continue;
++		}
+ 		break;
+ 	}
++
++	if (offset)
++		*offset += off;
++
++	return proto;
++}
++
++static void nf_flow_tuple_encap(struct sk_buff *skb,
++				struct flow_offload_tuple *tuple)
++{
++	nf_flow_skb_parse_encap(skb, tuple, NULL);
+ }
+ 
+ struct nf_flowtable_ctx {
+@@ -292,37 +347,21 @@ static unsigned int nf_flow_xmit_xfrm(struct sk_buff *skb,
+ static bool nf_flow_skb_encap_protocol(struct sk_buff *skb, __be16 proto,
+ 				       u32 *offset)
+ {
+-	struct vlan_ethhdr *veth;
+-	__be16 inner_proto;
+-
+-	switch (skb->protocol) {
+-	case htons(ETH_P_8021Q):
+-	case htons(ETH_P_8021AD):
+-		if (!pskb_may_pull(skb, skb_mac_offset(skb) + sizeof(*veth)))
+-			return false;
+-
+-		veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+-		if (veth->h_vlan_encapsulated_proto == proto) {
+-			*offset += VLAN_HLEN;
+-			return true;
+-		}
+-		break;
+-	case htons(ETH_P_PPP_SES):
+-		if (nf_flow_pppoe_proto(skb, &inner_proto) &&
+-		    inner_proto == proto) {
+-			*offset += PPPOE_SES_HLEN;
+-			return true;
+-		}
+-		break;
+-	}
++	u32 off = 0;
++	__be16 l3proto = nf_flow_skb_parse_encap(skb, NULL, &off);
+ 
+-	return false;
++	if (l3proto != proto)
++		return false;
++
++	*offset += off;
++	return true;
+ }
+ 
+ static void nf_flow_encap_pop(struct sk_buff *skb,
+ 			      struct flow_offload_tuple_rhash *tuplehash)
+ {
+ 	struct vlan_hdr *vlan_hdr;
++	__be16 ppp_proto;
+ 	int i;
+ 
+ 	for (i = 0; i < tuplehash->tuple.encap_num; i++) {
+@@ -339,8 +378,23 @@ static void nf_flow_encap_pop(struct sk_buff *skb,
+ 			skb_reset_network_header(skb);
+ 			break;
+ 		case htons(ETH_P_PPP_SES):
+-			skb->protocol = __nf_flow_pppoe_proto(skb);
+-			skb_pull(skb, PPPOE_SES_HLEN);
++			if (!pskb_may_pull(skb, PPPOE_SES_HLEN))
++				return;
++			memcpy(&ppp_proto,
++			       (const u8 *)skb->data + sizeof(struct pppoe_hdr),
++			       sizeof(ppp_proto));
++			switch (ppp_proto) {
++			case htons(PPP_IP):
++				skb->protocol = htons(ETH_P_IP);
++				break;
++			case htons(PPP_IPV6):
++				skb->protocol = htons(ETH_P_IPV6);
++				break;
++			default:
++				skb->protocol = 0;
++				break;
++			}
++			__skb_pull(skb, PPPOE_SES_HLEN);
+ 			skb_reset_network_header(skb);
+ 			break;
+ 		}

@@ -1,0 +1,25 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 55230aa..cc2df17 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2246,15 +2246,17 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 	slot->bridge_ifindex = master->ifindex;
+ 	slot->ingress_ifindex = ingress->ifindex;
+ 	slot->egress_ifindex = egress->ifindex;
+-	/* Only follow a single 802.1Q upper directly over an AN7581 PON
+-	 * device. The path context already contains the output VLAN.
++	/* Only follow a single 802.1Q/802.1AD upper directly over an AN7581
++	 * PON device. The path context already contains the output VLAN.
+ 	 */
+ 	if (ppe->pon_vlan_flows && stack.num_paths == 3 &&
+ 	    stack.path[1].type == DEV_PATH_VLAN &&
+ 	    stack.path[2].type == DEV_PATH_ETHERNET &&
+ 	    eh->h_proto == htons(ETH_P_PPP_SES) && !skb_vlan_tag_present(skb) &&
+ 	    !is_vlan_dev(skb->dev) && !br_vlan_enabled(master) &&
+-	    ctx.num_vlans == 1 && ctx.vlan[0].proto == htons(ETH_P_8021Q) &&
++	    ctx.num_vlans == 1 &&
++	    (ctx.vlan[0].proto == htons(ETH_P_8021Q) ||
++	     ctx.vlan[0].proto == htons(ETH_P_8021AD)) &&
+ 	    !READ_ONCE(vlan_dev_priv(egress)->nr_egress_mappings)) {
+ 		struct net_device *real = (struct net_device *)stack.path[2].dev;
+ 		struct airoha_gdm_dev *dev = real ? netdev_priv(real) : NULL;

@@ -1,0 +1,92 @@
+From: WorkBuddy <workbuddy@local>
+Subject: [PATCH] netfilter: flowtable: support 802.1ad (0x88a8) VLAN encapsulation
+
+The flowtable offload rule builder only recognises ETH_P_8021Q when it
+builds VLAN/CVLAN match keys and VLAN_POP/VLAN_PUSH actions.  The Airoha
+AN7581 PPE already supports 0x88a8 outer tags (IB1 VPM=2) and the PPE
+driver accepts FLOW_ACTION_VLAN_PUSH with ETH_P_8021AD, but 802.1ad
+encapsulation never reaches it: the match key and the push action are
+silently skipped, so the PPE rejects the flow (no GEM mapping / bad
+action).  The software flowtable fast path likewise only parses 0x8100.
+
+Treat ETH_P_8021AD like ETH_P_8021Q when building flowtable VLAN match
+keys, VLAN_POP/VLAN_PUSH actions, and when parsing/pushing/cutting VLAN
+headers in the inet/ip flowtable hooks.
+
+---
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -120,7 +120,8 @@
+ 	mask->meta.ingress_ifindex = 0xffffffff;
+ 
+ 	if (tuple->encap_num > 0 && !(tuple->in_vlan_ingress & BIT(0)) &&
+-	    tuple->encap[0].proto == htons(ETH_P_8021Q)) {
++	    (tuple->encap[0].proto == htons(ETH_P_8021Q) ||
++	     tuple->encap[0].proto == htons(ETH_P_8021AD))) {
+ 		NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_VLAN, vlan);
+ 		nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
+ 					tuple->encap[0].id,
+@@ -130,7 +131,8 @@
+ 	}
+ 
+ 	if (tuple->encap_num > 1 && !(tuple->in_vlan_ingress & BIT(1)) &&
+-	    tuple->encap[1].proto == htons(ETH_P_8021Q)) {
++	    (tuple->encap[1].proto == htons(ETH_P_8021Q) ||
++	     tuple->encap[1].proto == htons(ETH_P_8021AD))) {
+ 		if (vlan_encap) {
+ 			NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_CVLAN,
+ 					  cvlan);
+@@ -723,7 +725,8 @@
+ 		if (tuple->in_vlan_ingress & BIT(i))
+ 			continue;
+ 
+-		if (tuple->encap[i].proto == htons(ETH_P_8021Q)) {
++		if (tuple->encap[i].proto == htons(ETH_P_8021Q) ||
++		    tuple->encap[i].proto == htons(ETH_P_8021AD)) {
+ 			entry = flow_action_entry_next(flow_rule);
+ 			if (!entry)
+ 				return -1;
+@@ -749,6 +752,7 @@
+ 			entry->pppoe.sid = other_tuple->encap[i].id;
+ 			break;
+ 		case htons(ETH_P_8021Q):
++		case htons(ETH_P_8021AD):
+ 			entry->id = FLOW_ACTION_VLAN_PUSH;
+ 			entry->vlan.vid = other_tuple->encap[i].id;
+ 			entry->vlan.proto = other_tuple->encap[i].proto;
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -166,6 +166,7 @@
+ 	}
+ 	switch (skb->protocol) {
+ 	case htons(ETH_P_8021Q):
++	case htons(ETH_P_8021AD):
+ 		veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+ 		tuple->encap[i].id = ntohs(veth->h_vlan_TCI) & VLAN_VID_MASK;
+ 		tuple->encap[i].proto = skb->protocol;
+@@ -296,6 +297,7 @@
+ 
+ 	switch (skb->protocol) {
+ 	case htons(ETH_P_8021Q):
++	case htons(ETH_P_8021AD):
+ 		if (!pskb_may_pull(skb, skb_mac_offset(skb) + sizeof(*veth)))
+ 			return false;
+ 
+@@ -330,6 +332,7 @@
+ 		}
+ 		switch (skb->protocol) {
+ 		case htons(ETH_P_8021Q):
++		case htons(ETH_P_8021AD):
+ 			vlan_hdr = (struct vlan_hdr *)skb->data;
+ 			__skb_pull(skb, VLAN_HLEN);
+ 			vlan_set_encap_proto(skb, vlan_hdr);
+--- a/net/netfilter/nf_flow_table_inet.c
++++ b/net/netfilter/nf_flow_table_inet.c
+@@ -17,6 +17,7 @@
+ 
+ 	switch (skb->protocol) {
+ 	case htons(ETH_P_8021Q):
++	case htons(ETH_P_8021AD):
+ 		if (!pskb_may_pull(skb, skb_mac_offset(skb) + sizeof(*veth)))
+ 			return NF_ACCEPT;
+ 

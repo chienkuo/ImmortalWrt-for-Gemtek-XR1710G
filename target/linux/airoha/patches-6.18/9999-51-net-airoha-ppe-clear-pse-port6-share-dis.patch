@@ -1,0 +1,30 @@
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -331,8 +331,14 @@
+ 	dram_num_entries = PPE_RAM_NUM_ENTRIES_SHIFT(PPE_DRAM_NUM_ENTRIES);
+ 
+ 	sram_num_stats_entries = airoha_ppe_get_num_stats_entries(ppe);
+-	if (sram_num_stats_entries > 0)
++	if (sram_num_stats_entries > 0) {
+ 		sram_ppe_num_data_entries -= sram_num_stats_entries;
++		/* PSE port 6 (CDM3) carries the NPU flow-stats updates.
++		 * Keep it under the shared buffer flow-control instead of
++		 * letting it fill the whole shared pool when the NPU stalls.
++		 */
++		airoha_fe_clear(eth, PSE_FC_CFG, PSE_PORT6_SHARE_DIS);
++	}
+ 	sram_ppe_num_data_entries =
+ 		PPE_RAM_NUM_ENTRIES_SHIFT(sram_ppe_num_data_entries);
+ 
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -82,6 +82,9 @@
+ #define PSE_SHARE_USED_MTHD_MASK	GENMASK(31, 16)
+ #define PSE_SHARE_USED_HTHD_MASK	GENMASK(15, 0)
+ 
++#define PSE_FC_CFG			0x0098
++#define PSE_PORT6_SHARE_DIS		BIT(22)
++
+ #define REG_GDM_MISC_CFG		0x0148
+ #define GDM2_RDM_ACK_WAIT_PREF_MASK	BIT(9)
+ #define GDM2_CHN_VLD_MODE_MASK		BIT(5)
