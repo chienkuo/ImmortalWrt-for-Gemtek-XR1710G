@@ -1,0 +1,34 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -3158,6 +3158,30 @@
+ 
+ 	/* Wait for NPU PPE configuration to complete */
+ 	err = airoha_ppe_wait_for_npu_init(eth);
++	if (err == -ETIMEDOUT) {
++		/* OpenNPU accepts HWNAT_INIT but leaves the PPE global
++		 * configuration to the host. Program the same flow/global
++		 * config bits as the standalone PPE path and continue.
++		 */
++		int i;
++
++		for (i = 0; i < eth->soc->num_ppe; i++) {
++			airoha_fe_set(eth, REG_PPE_PPE_FLOW_CFG(i),
++				      PPE_FLOW_CFG_IP4_DSLITE_MASK |
++				      PPE_FLOW_CFG_IP4_NAPT_MASK |
++				      PPE_FLOW_CFG_IP4_NAT_MASK |
++				      PPE_FLOW_CFG_IP6_5T_ROUTE_MASK |
++				      PPE_FLOW_CFG_IP6_3T_ROUTE_MASK |
++				      PPE_FLOW_CFG_IP4_UDP_FRAG_MASK |
++				      PPE_FLOW_CFG_IP4_TCP_FRAG_MASK);
++			airoha_fe_set(eth, REG_PPE_GLO_CFG(i),
++				      PPE_GLO_CFG_TTL_DROP_MASK |
++				      PPE_GLO_CFG_IP4_CS_DROP_MASK |
++				      PPE_GLO_CFG_IP4_L4_CS_DROP_MASK |
++				      PPE_GLO_CFG_EN_MASK);
++		}
++		err = 0;
++	}
+ 	if (err)
+ 		goto error_npu_put;
+ 
