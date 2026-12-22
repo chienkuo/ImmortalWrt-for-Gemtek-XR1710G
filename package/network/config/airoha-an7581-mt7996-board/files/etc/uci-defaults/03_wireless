@@ -44,7 +44,7 @@ gemtek,w1700k-ubi)
 	uci set wireless.radio1.radar_background='1'
 
 	uci set wireless.radio2.channel='37'
-	uci set wireless.radio2.htmode='EHT320'
+	uci set wireless.radio2.htmode='EHT160'
 	uci set wireless.radio2.txpower='30'
 	uci set wireless.radio2.disabled='0'
 	uci set wireless.radio2.eht_su_beamformer='0'

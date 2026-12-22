@@ -27,8 +27,10 @@ if [ -e /etc/config/wireless ] && uci -q get wireless.radio0 >/dev/null 2>&1; th
 		set_opt radio1 eht_mu_beamformer 0
 		set_opt radio1 he_su_beamformer 1
 		set_opt radio1 he_mu_beamformer 0
+		# 6G 320 MHz was unstable here (link dies ~10 s after connect, ARP
+		# unresolved); 160 MHz is solid.
 		set_opt radio2 channel 37
-		set_opt radio2 htmode EHT320
+		set_opt radio2 htmode EHT160
 		set_opt radio2 eht_su_beamformer 1
 		set_opt radio2 eht_mu_beamformer 0
 		set_opt radio2 he_su_beamformer 1
