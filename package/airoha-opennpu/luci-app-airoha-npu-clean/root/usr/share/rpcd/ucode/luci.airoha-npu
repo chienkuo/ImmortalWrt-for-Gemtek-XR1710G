@@ -1,0 +1,742 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Airoha OpenNPU (RV32) LuCI rpcd/ucode backend.
+// Wraps the airoha-soc-ctl --json contract (docs/COMMON_CONTRACT.md).
+
+'use strict';
+
+import { glob, popen, access, open } from 'fs';
+import { cursor } from 'uci';
+
+const DPI_OFFLOAD_PROC = '/proc/airoha_dpi/npu_offload';
+const HW_PROC = '/proc/airoha_npu/hw';
+const SCHED_PROC = '/proc/airoha_npu/sched';
+const TCN_PROC = '/proc/airoha_npu/tcn';
+
+const CLI_PATHS = [
+	'/usr/bin/airoha-soc-ctl',
+	'/usr/sbin/airoha-soc-ctl',
+	'/sbin/airoha-soc-ctl'
+];
+
+const ROLE_NAME_TO_ID = {
+	'off': 0, 'disabled': 0, 'idle': 0,
+	'supervisor': 1, 'control': 1,
+	'wfo-rx': 2, 'wifi-rx': 2, 'wi-fi-rx': 2, 'wed-rx': 2, 'wed-offload': 2,
+	'wfo-tx': 3, 'wifi-tx': 3, 'wi-fi-tx': 3, 'codel': 3,
+	'dba': 4, 'xpon-dba': 4, 'xpon-dba-oam': 4,
+	'tunnel': 5, 'tunnel-ipv6': 5, 'tunnel-encap': 5, 'encap': 5,
+	'm2u': 6, 'iptv-m2u': 6, 'm2u-fq-codel': 6,
+	'sqm': 7, 'fq-codel': 7, 'sqm-ul': 7, 'sqm-uplink': 7,
+	'tr471': 8, 'tr-471': 8,
+	'dpi': 9, 'dpi-audit': 9, 'l7-dpi': 9,
+	'sqm-dl': 10, 'sqm-downlink': 10,
+	'tunnel-decap': 11, 'decap': 11
+};
+
+let _cli_checked = false;
+let _cli_cached = null;
+let _caps_cached = null;
+let _has_wifi_cached = null;
+
+function cli_path() {
+	if (_cli_checked)
+		return _cli_cached;
+	_cli_checked = true;
+	for (let p in CLI_PATHS) {
+		if (access(p, 'x')) {
+			_cli_cached = p;
+			return p;
+		}
+	}
+	return null;
+}
+
+function shq(s) {
+	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function run_cli(args) {
+	const cli = cli_path();
+
+	if (!cli)
+		return { ok: false, missing: true, error: 'airoha-soc-ctl is not installed' };
+
+	const argv = [shq(cli), '--json'];
+
+	for (let a in args)
+		push(argv, shq(a));
+
+	let fd = null, out = '', rc = null;
+
+	try {
+		fd = popen(join(' ', argv) + ' 2>&1', 'r');
+		if (!fd)
+			return { ok: false, error: 'failed to start airoha-soc-ctl' };
+		out = fd.read('all') ?? '';
+		rc = fd.close();
+	}
+	catch (e) {
+		return { ok: false, error: 'failed to run airoha-soc-ctl' };
+	}
+
+	let data = null;
+
+	try {
+		data = json(out);
+	}
+	catch (e) {
+		data = null;
+	}
+
+	if (type(data) == 'object' && data != null) {
+		if (data.ok === false || rc != 0)
+			return {
+				ok: false,
+				error: '' + (data.error ?? sprintf('airoha-soc-ctl exited with status %d', rc))
+			};
+		return { ok: true, data: data };
+	}
+
+	if (rc != 0) {
+		const msg = trim(out);
+		return { ok: false, error: length(msg) ? msg : sprintf('airoha-soc-ctl exited with status %d', rc) };
+	}
+
+	return { ok: false, error: 'airoha-soc-ctl returned invalid JSON' };
+}
+
+function cli_result(data, extra) {
+	const out = {};
+
+	if (extra != null)
+		for (let k, v in extra)
+			out[k] = v;
+
+	if (type(data) == 'object' && data != null) {
+		if (data.ok === false)
+			return { ok: false, error: '' + (data.error ?? 'CLI reported failure') };
+		for (let k, v in data)
+			if (k != 'ok')
+				out[k] = v;
+	}
+
+	out.ok = true;
+	return out;
+}
+
+function as_string(v) {
+	if (v == null) return null;
+	if (type(v) == 'string') return length(v) ? v : null;
+	if (type(v) == 'int' || type(v) == 'double') return '' + v;
+	if (type(v) == 'bool') return v ? 'true' : 'false';
+	return null;
+}
+
+function as_number(v) {
+	if (v == null) return null;
+	if (type(v) == 'int' || type(v) == 'double') return v;
+	if (type(v) == 'string' && length(v) && match(v, /^-?[0-9]+(\.[0-9]+)?$/))
+		return +v;
+	return null;
+}
+
+function as_int(v) {
+	const n = as_number(v);
+	return n == null ? null : int(n);
+}
+
+function as_bool(v) {
+	if (v == null) return null;
+	if (type(v) == 'bool') return v;
+	if (type(v) == 'int' || type(v) == 'double') return v != 0;
+	if (type(v) == 'string') {
+		const s = lc(trim(v));
+		if (s == '1' || s == 'true' || s == 'yes' || s == 'on' || s == 'up' ||
+		    s == 'online' || s == 'enabled' || s == 'ok' || s == 'active' || s == 'ready')
+			return true;
+		if (s == '0' || s == 'false' || s == 'no' || s == 'off' || s == 'down' ||
+		    s == 'offline' || s == 'disabled' || s == 'error' || s == 'inactive')
+			return false;
+	}
+	return null;
+}
+
+function pick(obj, names) {
+	if (type(obj) != 'object' || obj == null) return null;
+	for (let k in names) {
+		const v = obj[k];
+		if (v != null) return v;
+	}
+	return null;
+}
+
+function array_of(data, names) {
+	if (type(data) == 'array') return data;
+	if (type(data) == 'object' && data != null) {
+		for (let k in names) {
+			const v = data[k];
+			if (type(v) == 'array') return v;
+		}
+	}
+	return null;
+}
+
+function norm_role(v) {
+	if (v == null) return null;
+	const n = as_int(v);
+	if (n != null) return (n >= 0 && n <= 11) ? n : null;
+	const s = replace(lc(trim('' + v)), /[\s_]+/g, '-');
+	return (s in ROLE_NAME_TO_ID) ? ROLE_NAME_TO_ID[s] : null;
+}
+
+function norm_caps(data) {
+	if (type(data) != 'object' || data == null) return null;
+	return {
+		chip: as_string(pick(data, ['chip_family', 'chip', 'chip_name', 'family'])),
+		chip_name: as_string(pick(data, ['chip_name'])),
+		revision: as_number(pick(data, ['revision', 'chip_revision', 'rev'])),
+		harts: as_number(pick(data, ['hart_count', 'harts', 'npu_harts'])),
+		ppe2: as_bool(pick(data, ['has_ppe2', 'ppe2_present', 'ppe2'])),
+		fttr_olt: as_bool(pick(data, ['has_fttr_olt', 'fttr_olt', 'fttr'])),
+		driver_abi: as_number(pick(data, ['driver_abi', 'abi', 'abi_version']))
+	};
+}
+
+function sort_by_hart(list) {
+	for (let i = 1; i < length(list); i++) {
+		const item = list[i];
+		let j = i - 1;
+		while (j >= 0 && list[j].hart != null && item.hart != null && list[j].hart > item.hart) {
+			list[j + 1] = list[j];
+			j--;
+		}
+		list[j + 1] = item;
+	}
+	return list;
+}
+
+function norm_harts(data) {
+	const arr = array_of(data, ['harts', 'npu', 'records', 'items', 'entries']);
+	if (arr == null) return null;
+
+	const out = [];
+
+	for (let i, r in arr) {
+		if (type(r) != 'object' || r == null) continue;
+
+		let hart = as_int(pick(r, ['hart', 'hart_id', 'core', 'core_id', 'id']));
+		if (hart == null) hart = i;
+
+		const online = as_bool(pick(r, ['online', 'up', 'ready']));
+		const clock_on = as_bool(pick(r, ['clock_on', 'clock', 'powered', 'power_on']));
+		let busy_pct_x10 = as_int(pick(r, ['busy_pct_x10']));
+		if (busy_pct_x10 == null) {
+			const raw_util = as_number(pick(r, ['util_pct']));
+			if (raw_util != null)
+				busy_pct_x10 = int(raw_util * 10 + 0.5);
+		}
+		if (online === false || clock_on === false || busy_pct_x10 == null)
+			busy_pct_x10 = 0;
+		if (busy_pct_x10 < 0)
+			busy_pct_x10 = 0;
+		if (busy_pct_x10 > 1000)
+			busy_pct_x10 = 1000;
+
+		push(out, {
+			hart: hart,
+			role: norm_role(pick(r, ['role', 'role_id', 'role_name'])),
+			online: online,
+			clock_on: clock_on,
+			heartbeat: as_number(pick(r, ['heartbeat', 'heartbeats', 'tick'])),
+			busy_pct_x10: busy_pct_x10,
+			util_pct: busy_pct_x10 / 10.0,
+			faults: as_number(pick(r, ['faults', 'fault_count', 'errors'])),
+			app: as_string(pick(r, ['app_name', 'app', 'plugin'])),
+			app_state: as_string(pick(r, ['app_state', 'state'])),
+			mailbox_timeouts: as_number(pick(r, ['mailbox_timeouts', 'mbox_timeouts', 'mbx_timeouts'])),
+			ready_magic: as_string(pick(r, ['ready_magic', 'magic'])),
+			firmware_bytes: as_number(pick(r, ['firmware_bytes', 'fw_bytes']))
+		});
+	}
+
+	return sort_by_hart(out);
+}
+
+function norm_app_stats(data) {
+	const arr = array_of(data, ['apps', 'items', 'records', 'entries']);
+	if (arr == null) return null;
+
+	const out = [];
+
+	for (let i, r in arr) {
+		if (type(r) != 'object' || r == null) continue;
+
+		let hart = as_int(pick(r, ['hart', 'hart_id', 'core', 'core_id', 'id']));
+		if (hart == null) hart = i;
+
+		push(out, {
+			hart: hart,
+			role: norm_role(pick(r, ['role', 'role_id', 'role_name'])),
+			role_name: as_string(pick(r, ['role_name', 'app', 'name'])),
+			app: as_string(pick(r, ['app', 'app_name', 'role_name'])),
+			state: as_int(pick(r, ['state', 'app_state'])),
+			processed: as_number(pick(r, ['processed'])) ?? 0,
+			secondary: as_number(pick(r, ['secondary'])) ?? 0,
+			drops: as_number(pick(r, ['drops', 'errors'])) ?? 0,
+			aux0: as_number(pick(r, ['aux0'])) ?? 0,
+			aux1: as_number(pick(r, ['aux1'])) ?? 0,
+			aux2: as_number(pick(r, ['aux2'])) ?? 0,
+			aux3: as_number(pick(r, ['aux3'])) ?? 0,
+			aux4: as_number(pick(r, ['aux4'])) ?? 0,
+			aux5: as_number(pick(r, ['aux5'])) ?? 0
+		});
+	}
+
+	return sort_by_hart(out);
+}
+
+function parse_kv_value(raw) {
+	const s = trim('' + (raw ?? ''));
+	if (!length(s)) return '';
+	const n = as_number(s);
+	return n != null ? n : s;
+}
+
+function parse_kv_lines(text) {
+	if (text == null || !length(trim(text)))
+		return null;
+
+	const out = {};
+	let count = 0;
+	const lines = split(text, /\r?\n/);
+
+	for (let rawLine in lines) {
+		const line = trim(rawLine);
+		if (!length(line)) continue;
+		const m = match(line, /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/);
+		if (!m) continue;
+
+		const rhs = trim(m[2]);
+		if (match(rhs, /\s+[A-Za-z0-9_.-]+\s*=/)) {
+			const toks = split(line, /\s+/);
+			for (let tok in toks) {
+				const tm = match(tok, /^([A-Za-z0-9_.-]+)=(.*)$/);
+				if (tm) {
+					out[tm[1]] = parse_kv_value(tm[2]);
+					count++;
+				}
+			}
+		}
+		else {
+			out[m[1]] = parse_kv_value(rhs);
+			count++;
+		}
+	}
+
+	return count > 0 ? out : null;
+}
+
+function read_proc_kv(path) {
+	if (!access(path, 'r'))
+		return null;
+
+	let fd = null, text = null;
+
+	try {
+		fd = open(path, 'r');
+		if (!fd)
+			return null;
+		text = fd.read('all');
+		fd.close();
+	}
+	catch (e) {
+		if (fd) {
+			try { fd.close(); } catch (e2) {}
+		}
+		return null;
+	}
+
+	return parse_kv_lines(text);
+}
+
+function write_proc_cmd(path, payload) {
+	if (!access(path, 'f'))
+		return { ok: false, error: 'proc interface not available (' + path + ')' };
+
+	let fd = null, wrote = null;
+
+	try {
+		fd = open(path, 'w');
+		if (!fd)
+			return { ok: false, error: 'failed to open ' + path + ' for write' };
+		wrote = fd.write(payload);
+		fd.close();
+	}
+	catch (e) {
+		if (fd) {
+			try { fd.close(); } catch (e2) {}
+		}
+		return { ok: false, error: 'failed to write to ' + path };
+	}
+
+	if (wrote == null || wrote <= 0)
+		return { ok: false, error: 'write failed on ' + path };
+
+	return { ok: true };
+}
+
+function read_dpi_offload() {
+	return read_proc_kv(DPI_OFFLOAD_PROC);
+}
+
+function wrap_run(args, norm) {
+	const r = run_cli(args);
+
+	if (!r.ok)
+		return { ok: false, error: r.error };
+
+	let d = null;
+
+	try {
+		d = norm(r.data);
+	}
+	catch (e) {
+		d = null;
+	}
+
+	if (d == null)
+		return { ok: false, error: 'unexpected response from airoha-soc-ctl' };
+
+	return { ok: true, data: d };
+}
+
+function overview() {
+	const res = { cli: cli_path() };
+
+	if (!res.cli) {
+		res.error = 'airoha-soc-ctl is not installed';
+		return res;
+	}
+
+	if (_caps_cached == null || !_caps_cached.ok)
+		_caps_cached = wrap_run(['caps'], norm_caps);
+	res.caps = _caps_cached;
+	res.has_npu = (res.caps.ok && res.caps.data != null && (res.caps.data.harts ?? 0) > 0);
+	if (_has_wifi_cached == null)
+		_has_wifi_cached = length(glob('/sys/class/ieee80211/phy*') || []) > 0;
+	res.has_wifi = _has_wifi_cached;
+
+	const hr = run_cli(['npu', 'status']);
+
+	if (!hr.ok) {
+		res.ready_magic = null;
+		res.firmware_bytes = null;
+		res.mailbox_timeouts = null;
+		res.harts = { ok: false, error: hr.error };
+	}
+	else {
+		res.ready_magic = as_number(hr.data.ready_magic);
+		res.wifi_profile = res.has_wifi ? as_number(hr.data.wifi_profile) : 0;
+		res.firmware_bytes = as_int(pick(hr.data, ['firmware_bytes', 'fw_bytes']));
+		res.mailbox_timeouts = as_int(pick(hr.data, ['mailbox_timeouts', 'mbox_timeouts', 'mbx_timeouts']));
+		let list = null;
+		try {
+			list = norm_harts(hr.data);
+		}
+		catch (e) {
+			list = null;
+		}
+		res.harts = list == null
+			? { ok: false, error: 'unexpected response from airoha-soc-ctl' }
+			: { ok: true, data: list };
+	}
+
+	const ar = run_cli(['npu', 'app-stats']);
+
+	if (!ar.ok) {
+		res.app_stats = [];
+	}
+	else {
+		let apps = null;
+		try {
+			apps = norm_app_stats(ar.data);
+		}
+		catch (e) {
+			apps = null;
+		}
+		res.app_stats = apps == null ? [] : apps;
+	}
+
+	if (res.harts.ok && type(res.harts.data) == 'array' && length(res.app_stats) > 0) {
+		const app_by_hart = {};
+		for (let a in res.app_stats)
+			app_by_hart['' + a.hart] = a;
+		for (let h in res.harts.data) {
+			const a = app_by_hart['' + h.hart];
+			if (!a)
+				continue;
+			if (h.app == null)
+				h.app = a.app ?? a.role_name;
+			if (h.app_state == null && a.state != null)
+				h.app_state = a.state == 1 ? 'active' : (a.state == 0 ? 'idle' : '' + a.state);
+		}
+	}
+
+	res.dpi_offload = read_dpi_offload();
+	res.hw = read_proc_kv(HW_PROC);
+	res.sched = read_proc_kv(SCHED_PROC);
+	res.tcn = read_proc_kv(TCN_PROC);
+
+	if (res.hw && res.hw.wifi_profile != null && as_int(res.hw.wifi_profile) > 0 &&
+	    (res.hw.cap_mt7996_wfo == 1 || res.hw.wfo_present == 1))
+		res.wifi_profile = as_int(res.hw.wifi_profile);
+
+	return res;
+}
+
+function valid_hart(v) {
+	const h = as_int(v);
+	return (h != null && h >= 0 && h <= 7) ? h : null;
+}
+
+function persist_role(hart, role) {
+	try {
+		const u = cursor();
+		u.load('airoha_npu');
+		const sec = 'hart' + hart;
+		u.set('airoha_npu', sec, 'hart_role');
+		u.set('airoha_npu', sec, 'hart', '' + hart);
+		u.set('airoha_npu', sec, 'role', '' + role);
+		u.commit('airoha_npu');
+	}
+	catch (e) {}
+}
+
+function set_role(req) {
+	const hart = valid_hart(req.args?.hart);
+	const role = as_int(req.args?.role);
+
+	if (hart == null)
+		return { ok: false, error: 'hart must be an integer between 0 and 7' };
+	if (role == null || role < 0 || role > 11)
+		return { ok: false, error: 'role must be an integer between 0 and 11' };
+
+	if (role == 2 || role == 3 || role == 8) {
+		const status = run_cli(['npu', 'status']);
+		const wp = status.ok ? as_number(status.data.wifi_profile) : null;
+		// Fail closed whenever wifi_profile is absent or 0 (U6).
+		if (!status.ok || wp == null || wp == 0)
+			return { ok: false, error: 'Wi-Fi / TR-471 role is unavailable when Wi-Fi profile is absent or 0' };
+	}
+
+	const r = run_cli(['npu', 'set-role', '' + hart, '' + role]);
+
+	if (!r.ok)
+		return { ok: false, error: r.error };
+
+	persist_role(hart, role);
+	return cli_result(r.data, { hart: hart, role: role });
+}
+
+function reset_hart(req) {
+	const hart = valid_hart(req.args?.hart);
+
+	if (hart == null)
+		return { ok: false, error: 'hart must be an integer between 0 and 7' };
+
+	const r = run_cli(['npu', 'reset', '' + hart]);
+
+	if (!r.ok)
+		return { ok: false, error: r.error };
+
+	return cli_result(r.data, { hart: hart });
+}
+
+function set_power(req) {
+	const hart = valid_hart(req.args?.hart);
+	const on = as_int(req.args?.on);
+
+	if (hart == null)
+		return { ok: false, error: 'hart must be an integer between 0 and 7' };
+	if (on == null || (on != 0 && on != 1))
+		return { ok: false, error: 'on must be 0 or 1' };
+
+	if (on == 0) {
+		if (hart == 0)
+			return { ok: false, error: 'Supervisor Hart 0 cannot be powered off' };
+		const hw = read_proc_kv(HW_PROC);
+		const safe_raw = hw ? hw.power_off_safe_mask : null;
+		let safe_mask = 0x02;
+		if (safe_raw != null) {
+			const s = trim('' + safe_raw);
+			if (match(s, /^0x[0-9a-fA-F]+$/))
+				safe_mask = int(s);
+			else if (as_int(s) != null)
+				safe_mask = as_int(s);
+		}
+		if ((safe_mask & (1 << hart)) == 0)
+			return {
+				ok: false,
+				error: sprintf('Hart %d hard power-off is blocked on AN758x stepping (BOOT_TRIGGER cannot re-wake Harts 2..7); set role to Off instead', hart)
+			};
+	}
+
+	const r = run_cli(['npu', 'set-power', '' + hart, '' + on]);
+
+	if (!r.ok)
+		return { ok: false, error: r.error };
+
+	return cli_result(r.data, { hart: hart, on: on });
+}
+
+function dpi_selftest() {
+	if (!access(DPI_OFFLOAD_PROC, 'f'))
+		return { ok: false, error: 'DPI offload proc interface not available (/proc/airoha_dpi/npu_offload)', dpi_offload: null };
+
+	let fd = null, wrote = null;
+
+	try {
+		fd = open(DPI_OFFLOAD_PROC, 'w');
+		if (!fd)
+			return { ok: false, error: 'failed to open /proc/airoha_dpi/npu_offload for write', dpi_offload: read_dpi_offload() };
+		wrote = fd.write('selftest\n');
+		fd.close();
+	}
+	catch (e) {
+		if (fd) {
+			try { fd.close(); } catch (e2) {}
+		}
+		return { ok: false, error: 'failed to trigger DPI self-test', dpi_offload: read_dpi_offload() };
+	}
+
+	if (wrote == null || wrote <= 0)
+		return { ok: false, error: 'DPI self-test write failed', dpi_offload: read_dpi_offload() };
+
+	return { ok: true, dpi_offload: read_dpi_offload() };
+}
+
+function set_sched(req) {
+	const parts = [];
+	const mode = req.args?.mode;
+	const bg_budget = as_int(req.args?.bg_budget_us);
+	const hot_thresh = as_int(req.args?.hot_thresh_x10);
+	const wmask = req.args?.worker_mask;
+
+	if (mode != null && '' + mode != '') {
+		const ms = lc(trim('' + mode));
+		if (ms == 'auto' || ms == '1')
+			push(parts, 'mode=auto');
+		else if (ms == 'pinned' || ms == '0')
+			push(parts, 'mode=pinned');
+		else
+			return { ok: false, error: 'mode must be auto or pinned' };
+	}
+	if (bg_budget != null && bg_budget > 0) {
+		if (bg_budget < 50 || bg_budget > 5000)
+			return { ok: false, error: 'bg_budget_us must be between 50 and 5000' };
+		push(parts, 'bg_budget_us=' + bg_budget);
+	}
+	if (hot_thresh != null && hot_thresh > 0) {
+		if (hot_thresh < 100 || hot_thresh > 1000)
+			return { ok: false, error: 'hot_thresh_x10 must be between 100 and 1000' };
+		push(parts, 'hot_thresh_x10=' + hot_thresh);
+	}
+	if (wmask != null && '' + wmask != '') {
+		const ws = trim('' + wmask);
+		if (!match(ws, /^(0x[0-9a-fA-F]+|[0-9]+)$/))
+			return { ok: false, error: 'invalid worker_mask' };
+		push(parts, 'worker_mask=' + ws);
+	}
+	if (!length(parts))
+		return { ok: false, error: 'no scheduler parameter provided' };
+
+	const w = write_proc_cmd(SCHED_PROC, join(' ', parts) + '\n');
+	if (!w.ok)
+		return { ok: false, error: w.error, sched: read_proc_kv(SCHED_PROC) };
+
+	return { ok: true, sched: read_proc_kv(SCHED_PROC) };
+}
+
+function set_role_mask(req) {
+	const hart = valid_hart(req.args?.hart);
+	const raw = req.args?.role_mask;
+
+	if (hart == null)
+		return { ok: false, error: 'hart must be an integer between 0 and 7' };
+	const ms = trim('' + (raw ?? ''));
+	if (!match(ms, /^(0x[0-9a-fA-F]+|[0-9]+)$/))
+		return { ok: false, error: 'invalid role_mask' };
+
+	const w = write_proc_cmd(SCHED_PROC, sprintf('role_mask %d %s\n', hart, ms));
+	if (!w.ok)
+		return { ok: false, error: w.error, sched: read_proc_kv(SCHED_PROC) };
+
+	return { ok: true, hart: hart, role_mask: ms, sched: read_proc_kv(SCHED_PROC) };
+}
+
+function sched_ping(req) {
+	const prio = lc(trim('' + (req.args?.prio ?? 'rt'))) == 'bg' ? 'bg' : 'rt';
+	const w = write_proc_cmd(SCHED_PROC, 'ping_job ' + prio + '\n');
+	if (!w.ok)
+		return { ok: false, error: w.error, sched: read_proc_kv(SCHED_PROC) };
+
+	return { ok: true, prio: prio, sched: read_proc_kv(SCHED_PROC) };
+}
+
+function tcn_selftest() {
+	const w = write_proc_cmd(TCN_PROC, 'selftest\n');
+	if (!w.ok)
+		return { ok: false, error: w.error, tcn: read_proc_kv(TCN_PROC) };
+
+	return { ok: true, tcn: read_proc_kv(TCN_PROC) };
+}
+
+function tcn_reset() {
+	const w = write_proc_cmd(TCN_PROC, 'reset\n');
+	if (!w.ok)
+		return { ok: false, error: w.error, tcn: read_proc_kv(TCN_PROC) };
+
+	return { ok: true, tcn: read_proc_kv(TCN_PROC) };
+}
+
+return {
+	'luci.airoha-npu': {
+		overview: {
+			call: overview
+		},
+		setRole: {
+			args: { hart: 0, role: 0 },
+			call: set_role
+		},
+		resetHart: {
+			args: { hart: 0 },
+			call: reset_hart
+		},
+		setPower: {
+			args: { hart: 0, on: 0 },
+			call: set_power
+		},
+		dpiSelftest: {
+			call: dpi_selftest
+		},
+		setSched: {
+			args: { mode: '', bg_budget_us: 0, hot_thresh_x10: 0, worker_mask: '' },
+			call: set_sched
+		},
+		setRoleMask: {
+			args: { hart: 0, role_mask: '' },
+			call: set_role_mask
+		},
+		schedPing: {
+			args: { prio: 'rt' },
+			call: sched_ping
+		},
+		tcnSelftest: {
+			call: tcn_selftest
+		},
+		tcnReset: {
+			call: tcn_reset
+		}
+	}
+};

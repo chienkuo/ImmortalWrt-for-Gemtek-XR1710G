@@ -1,0 +1,946 @@
+# SPDX-License-Identifier: GPL-2.0-only
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-airoha-npu\n"
+"POT-Creation-Date: 2026-12-20 00:00+0800\n"
+"PO-Revision-Date: 2026-12-20 00:00+0800\n"
+"Last-Translator: Airoha Open SoC Enablement Stack\n"
+"Language-Team: Simplified Chinese\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Active RV32 coprocessor cores"
+msgstr "活跃的 RV32 协处理器核心"
+
+msgid "Aggregate across active harts"
+msgstr "全部活跃核心累计值"
+
+msgid "Airoha NPU"
+msgstr "Airoha NPU"
+
+msgid "App / State"
+msgstr "应用 / 状态"
+
+msgid "Apply"
+msgstr "应用"
+
+msgid "Applying power state"
+msgstr "正在切换电源状态"
+
+msgid "Applying role"
+msgstr "正在应用角色"
+
+msgid "Awaiting ready magic"
+msgstr "等待就绪魔数"
+
+msgid "Clean-Room Firmware"
+msgstr "洁净室固件"
+
+msgid "Clock Off"
+msgstr "时钟关闭"
+
+msgid "Clock On"
+msgstr "时钟开启"
+
+msgid "FW Offline"
+msgstr "固件离线"
+
+msgid "Faults"
+msgstr "故障计数"
+
+msgid "Hart"
+msgstr "核心"
+
+msgid "Harts"
+msgstr "核心"
+
+msgid "Heartbeat"
+msgstr "心跳"
+
+msgid "IPTV M2U"
+msgstr "IPTV M2U"
+
+msgid "Idle harts powered off"
+msgstr "空闲核心已下电"
+
+msgid "Magic 0x4F4E5055 verified"
+msgstr "魔数 0x4F4E5055 已校验"
+
+msgid "Mailbox Slot Pool"
+msgstr "邮箱槽位池"
+
+msgid "Mailbox TX / TO"
+msgstr "邮箱超时"
+
+msgid "NPU harts are disabled on this board profile. Forwarding runs in standalone PPE mode."
+msgstr "当前板型未启用 NPU 核心，转发运行在独立 PPE 模式。"
+
+msgid "NPU status is unavailable"
+msgstr "NPU 状态不可用"
+
+msgid "No hart records were reported."
+msgstr "未报告任何核心记录。"
+
+msgid "No idle hart has its clock powered on."
+msgstr "没有时钟仍开启的空闲核心。"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "Offline"
+msgstr "离线"
+
+msgid "On"
+msgstr "开启"
+
+msgid "Online"
+msgstr "在线"
+
+msgid "Online Harts"
+msgstr "在线核心"
+
+msgid "OpenNPU Cockpit"
+msgstr "OpenNPU 总览"
+
+msgid "Power"
+msgstr "电源"
+
+msgid "Power change failed"
+msgstr "电源切换失败"
+
+msgid "Power off %d idle hart(s) now?"
+msgstr "现在关闭 %d 个空闲核心的电源吗？"
+
+msgid "Power off Hart %d now?"
+msgstr "现在关闭核心 %d 的电源吗？"
+
+msgid "Power on Hart %d now?"
+msgstr "现在为核心 %d 上电吗？"
+
+msgid "Powered off"
+msgstr "已下电"
+
+msgid "Powered on"
+msgstr "已上电"
+
+msgid "Powering off idle harts"
+msgstr "正在关闭空闲核心电源"
+
+msgid "RPC request failed"
+msgstr "RPC 请求失败"
+
+msgid "RV32 Coprocessor Cluster"
+msgstr "RV32 协处理器集群"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Reset"
+msgstr "重置"
+
+msgid "Reset Hart %d and verify that its heartbeat advances?"
+msgstr "重置核心 %d 并验证其心跳是否递增？"
+
+msgid "Reset Hart %d now?"
+msgstr "现在重置核心 %d 吗？"
+
+msgid "Reset completed"
+msgstr "重置完成"
+
+msgid "Reset failed"
+msgstr "重置失败"
+
+msgid "Resetting hart"
+msgstr "正在重置核心"
+
+msgid "Resetting hart for self-test"
+msgstr "正在重置核心以执行自检"
+
+msgid "Role applied"
+msgstr "角色已应用"
+
+msgid "Role change failed"
+msgstr "角色切换失败"
+
+msgid "SQM"
+msgstr "SQM"
+
+msgid "Self-test failed"
+msgstr "自检失败"
+
+msgid "Self-test passed"
+msgstr "自检通过"
+
+msgid "Self-test timed out after 15 s"
+msgstr "自检超时（15 秒内心跳未递增）"
+
+msgid "Sleep Idle Harts"
+msgstr "休眠空闲核心"
+
+msgid "SoC control CLI (airoha-soc-ctl) is not installed. NPU telemetry and controls are unavailable."
+msgstr "未安装 SoC 控制 CLI（airoha-soc-ctl），NPU 遥测与控制不可用。"
+
+msgid "Some harts could not be powered off"
+msgstr "部分核心未能下电"
+
+msgid "Supervisor"
+msgstr "监督控制"
+
+msgid "TR-471 / Custom"
+msgstr "TR-471 / 自定义"
+
+msgid "Test"
+msgstr "自检"
+
+msgid "Timeouts"
+msgstr "超时"
+
+msgid "Total Heartbeats"
+msgstr "总心跳计数"
+
+msgid "Tunnel & IPv6"
+msgstr "隧道与 IPv6"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Waiting for heartbeat advance"
+msgstr "等待心跳递增"
+
+msgid "Wi-Fi RX / WED"
+msgstr "Wi-Fi 接收 / WED"
+
+msgid "Wi-Fi TX + CoDel"
+msgstr "Wi-Fi 发送 + CoDel"
+
+msgid "no data"
+msgstr "无数据"
+
+msgid "no response"
+msgstr "无响应"
+
+msgid "sampling"
+msgstr "采样中"
+
+msgid "xPON DBA / OAM"
+msgstr "xPON DBA / OAM"
+
+msgid "16K SRAM"
+msgstr "16K SRAM"
+
+msgid "Active Harts"
+msgstr "活跃核心"
+
+msgid "Aggregate Heartbeats"
+msgstr "聚合心跳计数"
+
+msgid "Awaiting firmware ready"
+msgstr "等待固件就绪"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Dynamic bandwidth allocation and OAM"
+msgstr "动态带宽分配与 OAM"
+
+msgid "Enabled on Hart %d"
+msgstr "已在核心 %d 启用"
+
+msgid "FE / PPE2"
+msgstr "FE / PPE2"
+
+msgid "FQ-CoDel active queue shaping offload"
+msgstr "FQ-CoDel 主动队列整形卸载"
+
+msgid "FW 0x4F4E5055 ready"
+msgstr "固件 0x4F4E5055 就绪"
+
+msgid "GDM / xPON"
+msgstr "GDM / xPON"
+
+msgid "Hardware flow classification"
+msgstr "硬件流分类转发"
+
+msgid "Hart Self-Test"
+msgstr "核心自检"
+
+msgid "MAC Ingress"
+msgstr "MAC 入口"
+
+msgid "MAP-E, DS-Lite, and IPv6 encapsulation"
+msgstr "MAP-E、DS-Lite 与 IPv6 隧道封装"
+
+msgid "Mailbox 256 × 256 ring"
+msgstr "邮箱 256 × 256 环形队列"
+
+msgid "Mailbox Timeouts"
+msgstr "邮箱超时"
+
+msgid "Multicast-to-unicast replication offload"
+msgstr "组播转单播复制卸载"
+
+msgid "NPU Coprocessor"
+msgstr "NPU 协处理器"
+
+msgid "Offload Role Control"
+msgstr "卸载角色控制"
+
+msgid "OpenNPU Cluster"
+msgstr "OpenNPU 集群"
+
+msgid "OpenNPU Datapath Pipeline"
+msgstr "OpenNPU 数据通路管线"
+
+msgid "OpenNPU Mailbox & Diagnostic Telemetry"
+msgstr "OpenNPU 邮箱与诊断遥测"
+
+msgid "OpenNPU RV32 Coprocessor Cluster"
+msgstr "OpenNPU RV32 协处理器集群"
+
+msgid "Optical and Ethernet frames"
+msgstr "光口与以太网报文"
+
+msgid "Power Off"
+msgstr "下电"
+
+msgid "Power Off Hart %d"
+msgstr "关闭核心 %d 电源"
+
+msgid "Power On"
+msgstr "上电"
+
+msgid "Power On Hart %d"
+msgstr "开启核心 %d 电源"
+
+msgid "QDMA / Host"
+msgstr "QDMA / 主控"
+
+msgid "Reset Hart %d"
+msgstr "重置核心 %d"
+
+msgid "Reset Hart %d now? Active offloaded sessions on this core will re-initialize."
+msgstr "现在重置核心 %d 吗？该核心上的活跃卸载会话将重新初始化。"
+
+msgid "Role"
+msgstr "角色"
+
+msgid "Run Test"
+msgstr "运行自检"
+
+msgid "SQM / Cake"
+msgstr "SQM / Cake"
+
+msgid "SW Path"
+msgstr "软件路径"
+
+msgid "Sampling rate"
+msgstr "正在采样速率"
+
+msgid "State"
+msgstr "状态"
+
+msgid "Toggle OpenNPU coprocessor roles across assigned RV32 harts"
+msgstr "在分配的 RV32 核心间切换 OpenNPU 协处理器卸载角色"
+
+msgid "Tunnel Encap"
+msgstr "隧道封装"
+
+msgid "Unavailable without Wi-Fi profile"
+msgstr "无 Wi-Fi 配置时不可用"
+
+msgid "WFO Bridge"
+msgstr "WFO 桥接"
+
+msgid "Wi-Fi hardware offload RX / WED path"
+msgstr "Wi-Fi 硬件卸载接收 / WED 通路"
+
+msgid "ticks"
+msgstr "次"
+
+msgid "xPON DBA"
+msgstr "xPON DBA"
+
+msgid "SQM Uplink"
+msgstr "上行 SQM (WAN)"
+
+msgid "SQM Downlink"
+msgstr "下行 SQM (LAN)"
+
+msgid "Tunnel Decap"
+msgstr "隧道解封"
+
+msgid "DPI & Audit"
+msgstr "L7 DPI 与审计聚合"
+
+msgid "TR-471 Speedtest"
+msgstr "TR-471 测速"
+
+msgid "L7 SNI, HTTP, P2P classification and audit aggregation"
+msgstr "L7 SNI、HTTP、P2P 分类与审计聚合"
+
+msgid "VXLAN, SRv6, and MAP-T decapsulation"
+msgstr "VXLAN、SRv6 与 MAP-T 隧道解封"
+
+msgid "LAN FQ-CoDel active queue shaping offload"
+msgstr "LAN 侧 FQ-CoDel 主动队列整形卸载"
+
+msgid "VXLAN, SRv6, and MAP-T encapsulation"
+msgstr "VXLAN、SRv6 与 MAP-T 隧道封装"
+
+msgid "WAN FQ-CoDel active queue shaping offload"
+msgstr "WAN 侧 FQ-CoDel 主动队列整形卸载"
+
+msgid "Wi-Fi WFO"
+msgstr "Wi-Fi WFO"
+
+msgid "RV32 Micro-App Live Counters"
+msgstr "RV32 微应用实时遥测"
+
+msgid "Live per-hart offload telemetry from airoha-soc-ctl npu app-stats"
+msgstr "来自 airoha-soc-ctl npu app-stats 的每核心微应用实时计数器"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Processed"
+msgstr "已处理"
+
+msgid "Secondary"
+msgstr "次级计数"
+
+msgid "Drops / Errors"
+msgstr "丢包 / 错误"
+
+msgid "Live Detail"
+msgstr "实时明细"
+
+msgid "No RV32 micro-app counters reported."
+msgstr "暂未上报 RV32 微应用实时计数器。"
+
+msgid "Active"
+msgstr "运行中"
+
+msgid "Idle"
+msgstr "空闲"
+
+msgid "State %s"
+msgstr "状态 %s"
+
+msgid "UL"
+msgstr "上行"
+
+msgid "DL"
+msgstr "下行"
+
+msgid "Encap"
+msgstr "封装"
+
+msgid "Decap"
+msgstr "解封"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Standby"
+msgstr "待机"
+
+msgid "SNI %s · HTTP %s · P2P %s · Rules %s · Audit %s/%s"
+msgstr "SNI %s · HTTP %s · P2P %s · 规则 %s · 审计 %s/%s"
+
+msgid "%s · Qlen %s · Flows %s · AQM %s · Ring %s · Deq %s"
+msgstr "%s · 队列 %s · 流 %s · AQM 丢包 %s · 环丢包 %s · 出队 %s"
+
+msgid "%s · Enc %s · Dec %s · Err(MTU %s / Fmt %s / Room %s)"
+msgstr "%s · 封装 %s · 解封 %s · 错误(MTU %s / 格式 %s / 空间 %s)"
+
+msgid "%s · Seq %s"
+msgstr "%s · 序号 %s"
+
+msgid "Demand %s · Grant %s · LMG Free %s"
+msgstr "请求 %s · 授权 %s · 空闲 LMG %s"
+
+msgid "DPI Offload Self-Test"
+msgstr "DPI 协处理器自检"
+
+msgid "Run DPI Self-Test"
+msgstr "运行 DPI 协处理器自检"
+
+msgid "Running DPI self-test..."
+msgstr "正在执行 DPI 协处理器自检..."
+
+msgid "Running"
+msgstr "运行中"
+
+msgid "PASS"
+msgstr "通过"
+
+msgid "FAIL"
+msgstr "失败"
+
+msgid "COMPLETED"
+msgstr "已完成"
+
+msgid "READY"
+msgstr "就绪"
+
+msgid "OFFLINE"
+msgstr "离线"
+
+msgid "DPI offload proc interface not detected (/proc/airoha_dpi/npu_offload)."
+msgstr "未检测到 DPI 卸载接口（/proc/airoha_dpi/npu_offload）。"
+
+msgid "Self-test trigger failed"
+msgstr "自检触发失败"
+
+msgid "DPI self-test completed"
+msgstr "DPI 协处理器自检已完成"
+
+msgid "Cluster Load"
+msgstr "集群平均负载"
+
+msgid "Core Load"
+msgstr "核心占用率"
+
+msgid "Watchdog OK"
+msgstr "看门狗活跃"
+
+msgid "Watchdog Stalled"
+msgstr "看门狗告警"
+
+msgid "Stopped"
+msgstr "已停机"
+
+msgid "%d/%d watchdogs active"
+msgstr "%d/%d 核心看门狗活跃"
+
+msgid "Load %s"
+msgstr "集群负载 %s"
+
+msgid "Timeouts %s · 256×256 ring"
+msgstr "超时 %s · 256×256 槽位"
+
+msgid "Watchdog heartbeat: %s"
+msgstr "看门狗心跳：%s"
+
+msgid "Not Run"
+msgstr "未运行"
+
+msgid "Hardware Acceleration"
+msgstr "硬件加速引擎"
+
+msgid "Cooperative Multi-Task Scheduler & Work-Stealing Pool"
+msgstr "协作式多任务调度器与工作窃取池"
+
+msgid "OpenNPU scheduler interface unavailable (/proc/airoha_npu/sched)."
+msgstr "未检测到 OpenNPU 调度器接口（/proc/airoha_npu/sched）。"
+
+msgid "Dynamic load-aware RT/BG job dispatch and multi-role co-hosting across RV32 harts"
+msgstr "跨 RV32 核心的负载均衡 RT/BG 任务调度与单核多角色混部"
+
+msgid "Lock-free SPSC RT/BG work queues in Main SRAM; automatically avoids overloaded harts"
+msgstr "基于片上 Main SRAM 的无锁 SPSC 实时/后台任务队列，自动避开高负载核心"
+
+msgid "Updating OpenNPU scheduler policy..."
+msgstr "正在更新 OpenNPU 调度策略..."
+
+msgid "Auto Work-Stealing Pool enabled"
+msgstr "已启用自动负载均衡工作窃取池"
+
+msgid "Scheduler pinned to Hart 0"
+msgstr "调度器已切换为固定核心 0 模式"
+
+msgid "Scheduler update failed"
+msgstr "调度器配置更新失败"
+
+msgid "Dispatching test %s job to OpenNPU work pool..."
+msgstr "正在向 OpenNPU 任务池派发 %s 测试任务..."
+
+msgid "Dispatched %s job -> Hart %s (%s µs)"
+msgstr "已派发 %s 任务 → 核心 %s（耗时 %s µs）"
+
+msgid "Job dispatch failed"
+msgstr "任务派发失败"
+
+msgid "Last Ping: %s · Hart %s · %s µs"
+msgstr "上次测试：%s · 核心 %s · %s µs"
+
+msgid "No ping job yet"
+msgstr "尚未执行调度测试"
+
+msgid "Scheduler tuning applied"
+msgstr "调度器参数已生效"
+
+msgid "Dispatcher"
+msgstr "主控调度"
+
+msgid "Pinned"
+msgstr "已锁定"
+
+msgid "Excluded"
+msgstr "已排除"
+
+msgid "Hot Skipped"
+msgstr "高载避让"
+
+msgid "Pool Ready"
+msgstr "就绪可用"
+
+msgid "Auto Work-Stealing Pool"
+msgstr "自动负载均衡池"
+
+msgid "AUTO"
+msgstr "自动调度"
+
+msgid "PINNED"
+msgstr "固定核心 0"
+
+msgid "BG Slice"
+msgstr "后台时间片"
+
+msgid "Hot Cutoff"
+msgstr "高载避让阈值"
+
+msgid "Ping RT Job"
+msgstr "派发实时任务"
+
+msgid "Ping BG Job"
+msgstr "派发后台任务"
+
+msgid "Pooled Jobs Done"
+msgstr "已完成池化任务"
+
+msgid "RT %s · Enqueued %s"
+msgstr "实时 %s · 总入队 %s"
+
+msgid "Work-Stealing Offloads"
+msgstr "跨核窃取卸载"
+
+msgid "Last Worker: Hart %s"
+msgstr "最近执行核心：核心 %s"
+
+msgid "BG Time-Slices"
+msgstr "后台时间片计数"
+
+msgid "Budget %s µs · Pending %s"
+msgstr "单片预算 %s µs · 待执行 %s"
+
+msgid "Hot Hart Cutoff"
+msgstr "高负载避让阈值"
+
+msgid "Workers %s / Active %s"
+msgstr "允许掩码 %s / 在线 %s"
+
+msgid "Co-Hosted Roles"
+msgstr "混部角色"
+
+msgid "Pooled Jobs"
+msgstr "池化任务数"
+
+msgid "BG Slices"
+msgstr "后台切片数"
+
+msgid "Pool Status"
+msgstr "调度状态"
+
+msgid "No scheduler telemetry available."
+msgstr "暂无调度器遥测数据。"
+
+msgid "OpenNPU Q16 1D-TCN Neural Engine"
+msgstr "OpenNPU Q16 1D-TCN 神经网络引擎"
+
+msgid "OpenNPU 1D-TCN engine interface unavailable (/proc/airoha_npu/tcn)."
+msgstr "未检测到 OpenNPU 1D-TCN 引擎接口（/proc/airoha_npu/tcn）。"
+
+msgid "Zero-FPU Q16/Q15 Multi-WAN congestion forecaster & background online SGD fine-tuning"
+msgstr "纯整数 Q16/Q15 多 WAN 拥塞预测与后台在线 SGD 微调引擎"
+
+msgid "Zero-fork Multi-WAN congestion forecasting & background double-buffered SGD on idle RV32 harts"
+msgstr "零进程派生多 WAN 拥塞推理与空闲 RV32 核心双缓冲后台在线训练"
+
+msgid "Running OpenNPU Q16 1D-TCN self-test..."
+msgstr "正在执行 OpenNPU Q16 1D-TCN 自检..."
+
+msgid "Idle Risk %s vs Congested %s · Infer Hart %s (%s µs) · BG Train Hart %s (+%s SGD)"
+msgstr "空闲风险 %s / 拥塞风险 %s · 推理核心 %s（%s µs）· 后台训练核心 %s（+%s 步 SGD）"
+
+msgid "Click Run 1D-TCN Self-Test to verify Q16 inference & BG SGD on idle worker harts."
+msgstr "点击「运行 1D-TCN 自检」验证空闲核心上的 Q16 推理与后台 SGD 训练。"
+
+msgid "Run 1D-TCN Self-Test"
+msgstr "运行 1D-TCN 自检"
+
+msgid "OpenNPU 1D-TCN self-test passed"
+msgstr "OpenNPU 1D-TCN 自检通过"
+
+msgid "OpenNPU 1D-TCN self-test failed"
+msgstr "OpenNPU 1D-TCN 自检失败"
+
+msgid "Reset Weights"
+msgstr "重置权重"
+
+msgid "Reset 1D-TCN Weights"
+msgstr "重置 1D-TCN 神经网络权重"
+
+msgid "Restore the 362 pretrained Q16 base weights and clear the 512-sample SRAM training ring?"
+msgstr "确定恢复 362 个预训练 Q16 基础权重并清空 512 样本片上 SRAM 训练环吗？"
+
+msgid "1D-TCN weights restored to pretrained baseline"
+msgstr "1D-TCN 权重已恢复至预训练基线"
+
+msgid "1D-TCN reset failed"
+msgstr "1D-TCN 重置失败"
+
+msgid "RV32 Q16 Active"
+msgstr "RV32 Q16 运行中"
+
+msgid "CBF Fallback"
+msgstr "CBF 熔断回退"
+
+msgid "CBF Shield Active"
+msgstr "CBF 安全护盾生效"
+
+msgid "NPU Inferences"
+msgstr "NPU 推理次数"
+
+msgid "Last: Hart %s · %s µs"
+msgstr "最近：核心 %s · %s µs"
+
+msgid "BG Online SGD Steps"
+msgstr "后台在线 SGD 步数"
+
+msgid "Batches %s · Last Hart %s (%s µs)"
+msgstr "批次 %s · 最近训练核心 %s（%s µs）"
+
+msgid "SRAM Sample Ring"
+msgstr "片上 SRAM 样本环"
+
+msgid "Weight Bank %s · Pending %s"
+msgstr "活跃权重库 %s · 待训练 %s"
+
+msgid "Rolling MAE"
+msgstr "滚动预测误差 (MAE)"
+
+msgid "Observations %s · Trip > 0.280"
+msgstr "已观测 %s 次 · 熔断阈值 > 0.280"
+
+msgid "Wi-Fi RX / WFO"
+msgstr "Wi-Fi 接收 / WFO"
+
+msgid "Wi-Fi TX / WFO"
+msgstr "Wi-Fi 发送 / WFO"
+
+msgid "Supervisor & TDMA Done"
+msgstr "监督控制 / TDMA 回收"
+
+msgid "RRO Refill (5 Rings)"
+msgstr "RRO 5 环补给"
+
+msgid "WFO TX / TDMA RX"
+msgstr "WFO 发送 / TDMA 接收"
+
+msgid "HostADPT Slow-Path"
+msgstr "HostADPT 慢路径"
+
+msgid "TXFREE v3 Reclaim"
+msgstr "TXFREE v3 令牌回收"
+
+msgid "RRO Part 2 → TDMA TX"
+msgstr "RRO Part2 → TDMA 发送"
+
+msgid "RRO Part 1 (ind_cmd)"
+msgstr "RRO Part1 (ind_cmd)"
+
+msgid "Tunnel / SQM"
+msgstr "隧道 / SQM"
+
+msgid "Wi-Fi 7 hardware offload (HW-RRO v3.0 / FE TDMA)"
+msgstr "Wi-Fi 7 硬件卸载（HW-RRO v3.0 / FE TDMA）"
+
+msgid "Idle Harts 2..7 stay clocked in role Off on AN758x stepping so they remain recoverable and usable by the work-stealing pool."
+msgstr "AN758x 步进下核心 2..7 在角色为「关闭」时保持时钟开启，避免硬件二次唤醒锁死并允许工作窃取池按需复用。"
+
+msgid "Dual-ABI"
+msgstr "双 ABI"
+
+msgid "PCIe WFDMA (MT7996)"
+msgstr "PCIe WFDMA (MT7996)"
+
+msgid "HW-RRO v3.0"
+msgstr "HW-RRO v3.0"
+
+msgid "Dual-HIF Wi-Fi 7 BE19000"
+msgstr "双 HIF Wi-Fi 7 BE19000"
+
+msgid "OpenNPU WFO"
+msgstr "OpenNPU WFO 引擎"
+
+msgid "FE TDMA + HostADPT"
+msgstr "FE TDMA + HostADPT"
+
+msgid "FE / PPE1+2"
+msgstr "FE / PPE1+2"
+
+msgid "32K FOE hardware offload"
+msgstr "32K FOE 双引擎硬件流表"
+
+msgid "Timeouts %s · Dual-ABI"
+msgstr "超时 %s · 双 ABI 兼容"
+
+msgid "%d KiB SRAM · Timeouts %s"
+msgstr "%d KiB 片上 SRAM · 超时 %s"
+
+msgid "Main SRAM"
+msgstr "主 SRAM"
+
+msgid "L2C-SRAM (0x3e880000)"
+msgstr "L2C-SRAM (0x3e880000)"
+
+msgid "Local DSRAM"
+msgstr "本地 DSRAM"
+
+msgid "L2C-SRAM 256 KiB"
+msgstr "L2C-SRAM 256 KiB"
+
+msgid "HW GDMA"
+msgstr "硬件 GDMA"
+
+msgid "HW Mutex v2"
+msgstr "硬件互斥锁 v2"
+
+msgid "Dual-ABI (mt76 + OpenNPU)"
+msgstr "双 ABI（主线 mt76 + OpenNPU）"
+
+msgid "PPE1/2 Compat"
+msgstr "PPE1/2 主线兼容"
+
+msgid "SPSC Pool"
+msgstr "无锁 SPSC 调度池"
+
+msgid "Q16 1D-TCN"
+msgstr "Q16 1D-TCN 神经网络"
+
+msgid "MT7996 WFO %s"
+msgstr "MT7996 WFO %s"
+
+msgid "On-Chip Zero-Wait SRAM (%d KiB)"
+msgstr "片上零等待 SRAM 布局（共 %d KiB）"
+
+msgid "Mainline Mbox RX %s · PPE Compat %s"
+msgstr "主线邮箱接收 %s · PPE 兼容指令 %s"
+
+msgid "Pipeline Active"
+msgstr "管线运行中"
+
+msgid "Standby (Awaiting mt7996e)"
+msgstr "待命（等待 mt7996e 握手）"
+
+msgid "HW-RRO v3.0 ON"
+msgstr "HW-RRO v3.0 开启"
+
+msgid "HW-RRO v3.0 Idle"
+msgstr "HW-RRO v3.0 待机"
+
+msgid "FE TDMA TX/RX ON"
+msgstr "FE TDMA 收发开启"
+
+msgid "FE TDMA Idle"
+msgstr "FE TDMA 待机"
+
+msgid "HostADPT ON"
+msgstr "HostADPT 开启"
+
+msgid "HostADPT Idle"
+msgstr "HostADPT 待机"
+
+msgid "Stop Requested"
+msgstr "已请求安全暂停"
+
+msgid "mt76 Mailbox Cmds: %s"
+msgstr "mt76 主线邮箱指令：%s"
+
+msgid "RX BufID Pool (16K)"
+msgstr "RX 缓冲 ID 池（16K）"
+
+msgid "TX HW Token Pool"
+msgstr "TX 硬件令牌池"
+
+msgid "MSDU_PG Pool (8K)"
+msgstr "MSDU_PG 页池（8K）"
+
+msgid "%s / %s used · %s free"
+msgstr "已用 %s / %s · 空闲 %s"
+
+msgid "RRO v3.0 RX MSDUs"
+msgstr "RRO v3.0 接收帧"
+
+msgid "Fast %s · Slow %s · IND %s · ACK_SN %s"
+msgstr "快路径 %s · 慢路径 %s · IND %s · ACK_SN %s"
+
+msgid "FE TDMA ↔ PPE1/2"
+msgstr "FE TDMA ↔ PPE1/2"
+
+msgid "PPE Hit %s · Miss %s · TDMA RX %s"
+msgstr "PPE 命中 %s · 未命中回流 %s · TDMA 接收 %s"
+
+msgid "Wi-Fi 7 TX Offload"
+msgstr "Wi-Fi 7 发送卸载"
+
+msgid "Fast %s · Slow %s · HostADPT TX %s"
+msgstr "快路径 %s · 慢路径 %s · HostADPT 发送 %s"
+
+msgid "TXFREE v3 Reclaimed"
+msgstr "TXFREE v3 令牌回收"
+
+msgid "Events %s · Pool Drops %s · Slow RX %s"
+msgstr "事件 %s · 池耗尽 %s · 慢路径接收 %s"
+
+msgid "MT7996 WFO firmware active; waiting for live telemetry snapshot from /proc/airoha_npu/hw."
+msgstr "MT7996 WFO 固件已加载，等待 /proc/airoha_npu/hw 上报实时遥测快照。"
+
+msgid "MT7996 (BE19000) Wi-Fi 7 WFO Offload Engine"
+msgstr "MT7996 (BE19000) Wi-Fi 7 WFO 硬件卸载引擎"
+
+msgid "Clean-room HW-RRO v3.0, FE TDMA zero-copy PPE fast-path, and HostADPT slow-path telemetry"
+msgstr "洁净室 HW-RRO v3.0、FE TDMA 零拷贝 PPE 快路径与 HostADPT 慢路径实时遥测"
+
+msgid "Reserved by active MT7996 WFO pipeline"
+msgstr "已被运行中的 MT7996 WFO 管线占用"
+
+msgid "WFO Locked"
+msgstr "WFO 锁定"
+
+msgid "Role locked while MT7996 WFO pipeline is active"
+msgstr "MT7996 WFO 管线运行期间锁定核心角色，防止误改"
+
+msgid "Guarded"
+msgstr "受保护"
+
+msgid "Supervisor Hart 0 cannot be powered off"
+msgstr "核心 0 为监督调度核，禁止关闭电源"
+
+msgid "AN758x stepping cannot re-wake Harts 2..7 after hard power-off; set role to Off instead"
+msgstr "AN758x 步进下核心 2..7 断电后无法二次唤醒，请将角色切换为「关闭」替代"
+
+msgid "Magic 0x4F4E5055 · Dual-ABI"
+msgstr "魔数 0x4F4E5055 · 双 ABI 兼容"
+
+msgid "%d MHz PLL · Active RV32 cores"
+msgstr "%d MHz PLL 主频 · 活跃 RV32 核心"
+
+msgid "On-Chip SRAM"
+msgstr "片上零等待 SRAM"
+
+msgid "L2C %dK"
+msgstr "含 L2C %dK"
+
+msgid "Main+DSRAM"
+msgstr "主 SRAM + DSRAM"
+
+msgid "%s · 256×256 Mbox (TO %s)"
+msgstr "%s · 256×256 邮箱（超时 %s）"

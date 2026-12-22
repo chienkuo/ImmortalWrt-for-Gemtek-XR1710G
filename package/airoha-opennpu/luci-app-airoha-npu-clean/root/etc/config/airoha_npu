@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Persisted OpenNPU hart role overrides for luci-app-airoha-npu / airoha-iptv.
+# Default XG2010G (AN7581_NOWIFI) 8-hart allocation.
+
+config global 'global'
+	option enabled '1'
+
+config hart_role 'hart0'
+	option hart '0'
+	option role '1'
+	option enabled '1'
+
+config hart_role 'hart1'
+	option hart '1'
+	option role '9'
+	option enabled '1'
+
+config hart_role 'hart2'
+	option hart '2'
+	option role '11'
+	option enabled '1'
+
+config hart_role 'hart3'
+	option hart '3'
+	option role '10'
+	option enabled '1'
+
+config hart_role 'hart4'
+	option hart '4'
+	option role '4'
+	option enabled '1'
+
+config hart_role 'hart5'
+	option hart '5'
+	option role '5'
+	option enabled '1'
+
+config hart_role 'hart6'
+	option hart '6'
+	option role '6'
+	option enabled '1'
+
+config hart_role 'hart7'
+	option hart '7'
+	option role '7'
+	option enabled '1'

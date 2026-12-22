@@ -1,0 +1,71 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+START=90
+STOP=19
+
+CTL_BIN=""
+WIFI_PROFILE=""
+
+find_ctl() {
+	local p
+	for p in /usr/sbin/airoha-soc-ctl /usr/bin/airoha-soc-ctl /sbin/airoha-soc-ctl; do
+		if [ -x "$p" ]; then
+			CTL_BIN="$p"
+			return 0
+		fi
+	done
+	return 1
+}
+
+detect_wifi_profile() {
+	local out=""
+	WIFI_PROFILE=""
+	[ -n "$CTL_BIN" ] || return 0
+	out=$("$CTL_BIN" --json npu status 2>/dev/null || true)
+	[ -n "$out" ] || return 0
+	if command -v jsonfilter >/dev/null 2>&1; then
+		WIFI_PROFILE=$(printf '%s' "$out" | jsonfilter -e '@.wifi_profile' 2>/dev/null || true)
+	fi
+	if [ -z "$WIFI_PROFILE" ]; then
+		WIFI_PROFILE=$(printf '%s' "$out" | sed -n 's/.*"wifi_profile"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+	fi
+}
+
+apply_role() {
+	local cfg="$1"
+	local hart role hart_en
+
+	[ -n "$CTL_BIN" ] || return 0
+	config_get_bool hart_en "$cfg" enabled 1
+	[ "$hart_en" = "1" ] || return 0
+	config_get hart "$cfg" hart ""
+	config_get role "$cfg" role ""
+	case "$hart" in [0-7]) ;; *) return 0 ;; esac
+	case "$role" in [0-9]|10|11) ;; *) return 0 ;; esac
+	case "$role" in
+		2|3|8)
+			if [ -z "$WIFI_PROFILE" ] || [ "$WIFI_PROFILE" = "0" ]; then
+				logger -t airoha-npu "Skipping Wi-Fi/TR-471 role $role on hart $hart (wifi_profile=${WIFI_PROFILE:-absent})" 2>/dev/null || true
+				return 0
+			fi
+			;;
+	esac
+	if ! "$CTL_BIN" npu set-role "$hart" "$role" >/dev/null 2>&1; then
+		logger -t airoha-npu "Skipping rejected role $role on hart $hart" 2>/dev/null || true
+	fi
+}
+
+start() {
+	local enabled
+	config_load airoha_npu
+	config_get_bool enabled global enabled 1
+	[ "$enabled" = "1" ] || return 0
+	find_ctl || return 0
+	detect_wifi_profile
+	config_foreach apply_role hart_role
+}
+
+reload() {
+	start
+}
