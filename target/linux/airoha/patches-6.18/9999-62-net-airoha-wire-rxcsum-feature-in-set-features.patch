@@ -1,0 +1,63 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index b2cb109..0aeb80e 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1201,7 +1201,8 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 			__skb_put(q->skb, len);
+ 			skb_mark_for_recycle(q->skb);
+ 			q->skb->dev = netdev;
+-			q->skb->ip_summed = CHECKSUM_UNNECESSARY;
++			q->skb->ip_summed = (netdev->features & NETIF_F_RXCSUM) ?
++					    CHECKSUM_UNNECESSARY : CHECKSUM_NONE;
+ 			skb_record_rx_queue(q->skb, qid);
+ 
+ 			if (airoha_qdma_lro_rx_skb(q, desc, msg1, len)) {
+@@ -3245,12 +3246,44 @@ static netdev_features_t airoha_dev_fix_features(struct net_device *netdev,
+ static int airoha_dev_set_features(struct net_device *netdev,
+ 				   netdev_features_t features)
+ {
++	netdev_features_t diff = netdev->features ^ features;
+ 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
++	struct airoha_gdm_port *port = dev->port;
++	int i;
+ 
+-	if (features & NETIF_F_LRO)
+-		airoha_dev_lro_enable(dev);
+-	else
+-		airoha_dev_lro_disable(dev);
++	if (diff & NETIF_F_LRO) {
++		if (features & NETIF_F_LRO)
++			airoha_dev_lro_enable(dev);
++		else
++			airoha_dev_lro_disable(dev);
++	}
++
++	if (diff & NETIF_F_RXCSUM) {
++		u32 csum_mask = GDM_TCP_CKSUM_MASK | GDM_UDP_CKSUM_MASK |
++				GDM_IP4_CKSUM_MASK;
++		bool hw_rxcsum = !!(features & NETIF_F_RXCSUM);
++
++		if (!hw_rxcsum) {
++			for (i = 0; i < ARRAY_SIZE(port->devs); i++) {
++				struct airoha_gdm_dev *d = port->devs[i];
++				struct net_device *d_netdev;
++
++				if (!d || d == dev)
++					continue;
++				d_netdev = netdev_from_priv(d);
++				if (d_netdev->features & NETIF_F_RXCSUM) {
++					hw_rxcsum = true;
++					break;
++				}
++			}
++		}
++		if (hw_rxcsum)
++			airoha_fe_set(dev->eth, REG_GDM_FWD_CFG(port->id),
++				      csum_mask);
++		else
++			airoha_fe_clear(dev->eth, REG_GDM_FWD_CFG(port->id),
++					csum_mask);
++	}
+ 
+ 	return 0;
+ }

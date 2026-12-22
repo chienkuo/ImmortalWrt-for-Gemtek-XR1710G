@@ -1,0 +1,82 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index a8ed1b9..8487e6b 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2224,10 +2224,15 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 		return false;
+ 	}
+ 
++	/* The path context lists VLAN tags from the uppermost device down
++	 * towards the physical port (innermost first). The PPE entry stores
++	 * the outermost tag in vlan1/hdr[0]; the PON GEM lookup and IB1 VPM
++	 * both use that outer tag.
++	 */
+ 	data->vlan.num = ctx.num_vlans;
+ 	for (i = 0; i < ctx.num_vlans; i++) {
+-		data->vlan.hdr[i].id = ctx.vlan[i].id;
+-		data->vlan.hdr[i].proto = ctx.vlan[i].proto;
++		data->vlan.hdr[i].id = ctx.vlan[ctx.num_vlans - 1 - i].id;
++		data->vlan.hdr[i].proto = ctx.vlan[ctx.num_vlans - 1 - i].proto;
+ 	}
+ 
+ 	/* The path immediately below the bridge is the real egress port. It
+@@ -2252,22 +2257,48 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 	slot->bridge_ifindex = master->ifindex;
+ 	slot->ingress_ifindex = ingress->ifindex;
+ 	slot->egress_ifindex = egress->ifindex;
+-	/* Only follow a single 802.1Q/802.1AD upper directly over an AN7581
+-	 * PON device. The path context already contains the output VLAN.
++	/* Follow stacked 802.1Q/802.1AD VLAN uppers and macvlan layers down
++	 * to an AN7581 PON device: intermediate VLAN and macvlan netdevs are
++	 * not GDM devices, so the FOE entry has to be submitted on the PON
++	 * GDM itself. The PPE entry supports at most two VLAN tags (IB1
++	 * VLAN_LAYER and vlan1/vlan2).
+ 	 */
+-	if (ppe->pon_vlan_flows && stack.num_paths == 3 &&
+-	    stack.path[1].type == DEV_PATH_VLAN &&
+-	    stack.path[2].type == DEV_PATH_ETHERNET &&
++	if (ppe->pon_vlan_flows && stack.num_paths >= 3 &&
++	    stack.path[stack.num_paths - 1].type == DEV_PATH_ETHERNET &&
+ 	    eh->h_proto == htons(ETH_P_PPP_SES) && !skb_vlan_tag_present(skb) &&
+ 	    !is_vlan_dev(skb->dev) && !br_vlan_enabled(master) &&
+-	    ctx.num_vlans == 1 &&
+-	    (ctx.vlan[0].proto == htons(ETH_P_8021Q) ||
+-	     ctx.vlan[0].proto == htons(ETH_P_8021AD)) &&
+-	    !READ_ONCE(vlan_dev_priv(egress)->nr_egress_mappings)) {
+-		struct net_device *real = (struct net_device *)stack.path[2].dev;
++	    ctx.num_vlans >= 1 && ctx.num_vlans <= 2) {
++		struct net_device *real =
++			(struct net_device *)stack.path[stack.num_paths - 1].dev;
+ 		struct airoha_gdm_dev *dev = real ? netdev_priv(real) : NULL;
++		bool valid = true;
++
++		for (i = 1; valid && i < stack.num_paths - 1; i++) {
++			struct net_device *pdev =
++				(struct net_device *)stack.path[i].dev;
++
++			switch (stack.path[i].type) {
++			case DEV_PATH_VLAN:
++				if (!pdev || !is_vlan_dev(pdev) ||
++				    READ_ONCE(vlan_dev_priv(pdev)->nr_egress_mappings))
++					valid = false;
++				break;
++			case DEV_PATH_ETHERNET:
++				if (!pdev || !netif_is_macvlan(pdev))
++					valid = false;
++				break;
++			default:
++				valid = false;
++				break;
++			}
++		}
++		for (i = 0; valid && i < ctx.num_vlans; i++) {
++			if (ctx.vlan[i].proto != htons(ETH_P_8021Q) &&
++			    ctx.vlan[i].proto != htons(ETH_P_8021AD))
++				valid = false;
++		}
+ 
+-		if (dev && airoha_is_valid_gdm_dev(ppe->eth, dev) &&
++		if (valid && dev && airoha_is_valid_gdm_dev(ppe->eth, dev) &&
+ 		    test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
+ 			/* Resolve the GEM and commit under the same lock. */
+ 			dev_hold(real);

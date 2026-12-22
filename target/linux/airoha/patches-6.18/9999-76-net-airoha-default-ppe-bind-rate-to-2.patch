@@ -1,0 +1,19 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 2bd77b0..e4fe290 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -47,10 +47,12 @@ struct airoha_bridge_slot {
+ /* Flow rate, in packets per second, above which the PPE promotes an
+  * UNBIND entry to BIND. Vendor SDK default: 30
+  * (CONFIG_RA_HW_NAT_BINDING_THRESHOLD), writable via ppe/bind_rate.
++ * Bind after 2 packets/s so the first repeated flow is promoted; the
++ * lazy hw_init reloads this parameter and would otherwise restore 30.
+  */
+-static int ppe_bind_rate = 0x1e;
++static int ppe_bind_rate = 2;
+ module_param(ppe_bind_rate, int, 0644);
+-MODULE_PARM_DESC(ppe_bind_rate, "PPE bind threshold in packets per second (default 30)");
++MODULE_PARM_DESC(ppe_bind_rate, "PPE bind threshold in packets per second (default 2)");
+ 
+ static void airoha_ppe_drop_inc(struct airoha_ppe *ppe,
+ 				enum airoha_ppe_drop_reason reason)

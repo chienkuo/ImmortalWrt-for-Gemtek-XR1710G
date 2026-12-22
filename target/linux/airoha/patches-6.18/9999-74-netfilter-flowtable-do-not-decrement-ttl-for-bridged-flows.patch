@@ -1,0 +1,92 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 2e089cc..2bd77b0 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2666,6 +2666,26 @@ airoha_ppe_ppp_uplink_dev(struct airoha_eth *eth,
+ 	return NULL;
+ }
+ 
++static bool airoha_ppe_flow_is_bridged(int ingress_ifindex,
++				       struct net_device *odev)
++{
++	struct net_device *idev;
++	bool bridged = false;
++
++	if (!odev || ingress_ifindex <= 0 || !netif_is_bridge_port(odev))
++		return false;
++
++	rcu_read_lock();
++	idev = dev_get_by_index_rcu(dev_net(odev), ingress_ifindex);
++	if (idev && netif_is_bridge_port(idev) &&
++	    netdev_master_upper_dev_get_rcu(idev) ==
++	    netdev_master_upper_dev_get_rcu(odev))
++		bridged = true;
++	rcu_read_unlock();
++
++	return bridged;
++}
++
+ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 					   struct flow_cls_offload *f)
+ {
+@@ -2675,9 +2695,10 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 	struct airoha_flow_data data = {};
+ 	struct net_device *odev = NULL;
+ 	struct flow_action_entry *act;
++	struct flow_match_meta meta;
+ 	u8 dsfield = 0, l4proto = 0, smac_id = AIROHA_PPE_SMAC_KEEP;
+ 	struct airoha_foe_entry hwe;
+-	int err, i, offload_type;
++	int err, i, offload_type, ingress_ifindex;
+ 	u16 addr_type = 0;
+ 
+ 	if (rhashtable_lookup(&eth->flow_table, &f->cookie,
+@@ -2689,6 +2710,9 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 		return -EOPNOTSUPP;
+ 	}
+ 
++	flow_rule_match_meta(rule, &meta);
++	ingress_ifindex = meta.key->ingress_ifindex;
++
+ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
+ 		struct flow_match_control match;
+ 
+@@ -2846,6 +2870,12 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 		return err;
+ 	}
+ 
++	/* Bridged flows are forwarded at L2: the PPE must not decrement
++	 * the TTL / hop limit.
++	 */
++	if (airoha_ppe_flow_is_bridged(ingress_ifindex, odev))
++		hwe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
++
+ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
+ 		struct flow_match_ports ports;
+ 
+diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
+index b7d8b72..92d3aa0 100644
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -489,7 +489,9 @@ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
+ 				    FIELD_PREP(INET_DSCP_MASK,
+ 					       tuplehash->tuple.dscp));
+ 
+-	ip_decrease_ttl(iph);
++	/* Bridged inet flows forward at L2: never touch TTL. */
++	if (!tuplehash->tuple.bridge_path)
++		ip_decrease_ttl(iph);
+ 	skb_clear_tstamp(skb);
+ 
+ 	/* As ip_forward() does for the packets the flow did not take. */
+@@ -791,7 +793,9 @@ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
+ 				    FIELD_PREP(INET_DSCP_MASK,
+ 					       tuplehash->tuple.dscp));
+ 
+-	ip6h->hop_limit--;
++	/* Bridged inet flows forward at L2: never touch hop limit. */
++	if (!tuplehash->tuple.bridge_path)
++		ip6h->hop_limit--;
+ 	skb_clear_tstamp(skb);
+ 
+ 	if (flow->priority)

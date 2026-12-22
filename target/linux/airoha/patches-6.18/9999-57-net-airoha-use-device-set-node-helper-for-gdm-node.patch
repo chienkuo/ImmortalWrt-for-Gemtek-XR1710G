@@ -1,0 +1,13 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 6841f93..826ac4d 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -5076,7 +5076,7 @@ static int airoha_alloc_gdm_device(struct airoha_eth *eth,
+ 		return -EINVAL;
+ 	}
+ 
+-	netdev->dev.of_node = of_node_get(np);
++	device_set_node(&netdev->dev, of_fwnode_handle(of_node_get(np)));
+ 	dev = netdev_priv(netdev);
+ 	u64_stats_init(&dev->stats.syncp);
+ 	for (i = 0; i < ARRAY_SIZE(dev->txq_lock); i++)

@@ -1,0 +1,48 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 0ce8fa3..5a15592 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1145,15 +1145,20 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 			goto free_frag;
+ 
+ 		dev = airoha_qdma_get_gdm_dev(eth, desc);
+-		if (IS_ERR(dev))
+-			goto free_frag;
++		if (IS_ERR(dev)) {
++			if (!q->skb)
++				goto free_frag;
++			dev = NULL;
++			netdev = q->skb->dev;
++		} else {
++			netdev = netdev_from_priv(dev);
++		}
+ 
+ 		msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
+-		netdev = netdev_from_priv(dev);
+ 
+ 		msg0 = le32_to_cpu(READ_ONCE(desc->msg0));
+-		pon_control = airoha_qdma_is_pon_control(dev, msg0);
+-		if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
++		pon_control = dev && airoha_qdma_is_pon_control(dev, msg0);
++		if (dev && test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
+ 			u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
+ 
+ 			WRITE_ONCE(dev->pon_stats.last_rx_msg0, msg0);
+@@ -1229,7 +1234,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 		if (FIELD_GET(QDMA_DESC_MORE_MASK, desc_ctrl))
+ 			continue;
+ 
+-		if (netdev_uses_dsa(netdev)) {
++		if (dev && netdev_uses_dsa(netdev)) {
+ 			struct airoha_gdm_port *port = dev->port;
+ 
+ 			/* PPE module requires untagged packets to work
+@@ -1281,7 +1286,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 		}
+ 
+ 		done++;
+-		if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
++		if (dev && test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
+ 			u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
+ 
+ 			atomic64_inc(&dev->pon_stats.rx_data_packets);

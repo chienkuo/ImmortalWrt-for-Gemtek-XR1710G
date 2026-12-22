@@ -1,0 +1,49 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 0d35366..0ce8fa3 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -18,6 +18,7 @@
+ #include <linux/u64_stats_sync.h>
+ #include <linux/unaligned.h>
+ #include <net/dst_metadata.h>
++#include <net/gro.h>
+ #include <net/ip6_checksum.h>
+ #include <net/page_pool/helpers.h>
+ #include <net/pkt_cls.h>
+@@ -1251,9 +1252,33 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 				     PKT_HASH_TYPE_L4);
+ 
+ 		reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);
+-		if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+-			airoha_ppe_check_skb(&eth->ppe->dev, q->skb, hash,
+-					     false);
++		if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
++			struct sk_buff *skb = q->skb;
++			struct sk_buff *ppe_skb = skb_clone(skb, GFP_ATOMIC);
++
++			q->skb = NULL;
++			done++;
++			if (dev && test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
++				u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
++
++				atomic64_inc(&dev->pon_stats.rx_data_packets);
++				atomic64_inc(&dev->pon_stats.rx_packets_delivered);
++				atomic64_inc(&dev->pon_stats.rx_channel_packets[channel]);
++			}
++
++			/* Flush earlier GRO segments and deliver this frame
++			 * before committing PPE STATE_BIND so HW fastpath
++			 * cannot overtake queued slowpath TCP segments.
++			 */
++			napi_gro_flush(&q->napi, false);
++			netif_receive_skb(skb);
++			if (ppe_skb) {
++				airoha_ppe_check_skb(&eth->ppe->dev, ppe_skb,
++						     hash, false);
++				consume_skb(ppe_skb);
++			}
++			continue;
++		}
+ 
+ 		done++;
+ 		if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {

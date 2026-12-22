@@ -1,0 +1,100 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 0aeb80e..ec4a1d7 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1522,44 +1522,73 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
+ 	irq_queued = FIELD_GET(IRQ_ENTRY_LEN_MASK, status);
+ 
+ 	while (irq_queued > 0 && done < budget) {
+-		u32 qid, val = irq_q->q[head];
++		u32 qid, val = READ_ONCE(irq_q->q[head]);
+ 		struct airoha_qdma_desc *desc;
+ 		struct airoha_queue_entry *e;
+ 		struct airoha_queue *q;
+ 		u32 index, desc_ctrl;
+ 		struct sk_buff *skb;
++		int retry;
+ 
++		dma_rmb();
+ 		if (val == 0xff)
+ 			break;
+ 
+-		irq_q->q[head] = 0xff; /* mark as done */
+-		head = (head + 1) % irq_q->size;
+-		irq_queued--;
+-		done++;
+-
+ 		qid = FIELD_GET(IRQ_RING_IDX_MASK, val);
+-		if (qid >= ARRAY_SIZE(qdma->q_tx))
++		if (qid >= ARRAY_SIZE(qdma->q_tx)) {
++			WRITE_ONCE(irq_q->q[head], 0xff);
++			head = (head + 1) % irq_q->size;
++			irq_queued--;
++			done++;
+ 			continue;
++		}
+ 
+ 		q = &qdma->q_tx[qid];
+-		if (!q->ndesc)
++		if (!q->ndesc) {
++			WRITE_ONCE(irq_q->q[head], 0xff);
++			head = (head + 1) % irq_q->size;
++			irq_queued--;
++			done++;
+ 			continue;
++		}
+ 
+ 		index = FIELD_GET(IRQ_DESC_IDX_MASK, val);
+-		if (index >= q->ndesc)
++		if (index >= q->ndesc) {
++			WRITE_ONCE(irq_q->q[head], 0xff);
++			head = (head + 1) % irq_q->size;
++			irq_queued--;
++			done++;
+ 			continue;
++		}
+ 
+ 		spin_lock_bh(&q->lock);
+ 
+-		if (!q->queued)
++		if (!q->queued) {
++			WRITE_ONCE(irq_q->q[head], 0xff);
++			head = (head + 1) % irq_q->size;
++			irq_queued--;
++			done++;
+ 			goto unlock;
++		}
+ 
+ 		desc = &q->desc[index];
+-		desc_ctrl = le32_to_cpu(desc->ctrl);
++		for (retry = 0; ; retry++) {
++			dma_rmb();
++			desc_ctrl = le32_to_cpu(READ_ONCE(desc->ctrl));
++			if (desc_ctrl & (QDMA_DESC_DONE_MASK |
++					 QDMA_DESC_DROP_MASK))
++				break;
++			if (retry >= 20) {
++				spin_unlock_bh(&q->lock);
++				goto out_poll_break;
++			}
++			udelay(1);
++		}
+ 
+-		if (!(desc_ctrl & QDMA_DESC_DONE_MASK) &&
+-		    !(desc_ctrl & QDMA_DESC_DROP_MASK))
+-			goto unlock;
++		WRITE_ONCE(irq_q->q[head], 0xff); /* mark as done */
++		head = (head + 1) % irq_q->size;
++		irq_queued--;
++		done++;
+ 
+ 		e = &q->entry[index];
+ 		skb = e->skb;
+@@ -1621,6 +1650,7 @@ unlock:
+ 		spin_unlock_bh(&q->lock);
+ 	}
+ 
++out_poll_break:
+ 	if (done) {
+ 		int i, len = done >> 7;
+ 
