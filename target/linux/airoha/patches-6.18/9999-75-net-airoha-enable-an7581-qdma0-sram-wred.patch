@@ -1,0 +1,52 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index c8435e6..4e2de24 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1969,10 +1969,16 @@ static void airoha_qdma_init_lan_sram_congestion(struct airoha_qdma *qdma)
+ 	}
+ 
+ 	/* Recalculate on configuration, packet arrival and every 250 us. */
+-	mask = TXQ_CNGST_DYN_EN | TXQ_CNGST_CFG_TRIGGER |
++	/* Stage WRED bands and probabilities before enabling congestion WRED. */
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_NORM_CFG, 0x00c398a4);
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_DEI_CFG, 0x00c398a4);
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_NORM_PROB, 0x260d0502);
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_DEI_PROB, 0x260d0502);
++
++	mask = TXQ_CNGST_DYN_EN | TXQ_CNGST_WRED_EN | TXQ_CNGST_CFG_TRIGGER |
+ 	       TXQ_CNGST_PACKET_TRIGGER | TXQ_CNGST_TIME_TRIGGER |
+ 	       TXQ_CNGST_TICKSEL_MASK;
+-	cfg = TXQ_CNGST_DYN_EN | TXQ_CNGST_CFG_TRIGGER |
++	cfg = TXQ_CNGST_DYN_EN | TXQ_CNGST_WRED_EN | TXQ_CNGST_CFG_TRIGGER |
+ 	      TXQ_CNGST_PACKET_TRIGGER | TXQ_CNGST_TIME_TRIGGER |
+ 	      FIELD_PREP(TXQ_CNGST_TICKSEL_MASK, 250);
+ 	airoha_qdma_rmw(qdma, REG_TXQ_CNGST_CFG, mask, cfg);
+diff --git a/drivers/net/ethernet/airoha/airoha_regs.h b/drivers/net/ethernet/airoha/airoha_regs.h
+index 1dd8aa1..32c08e2 100644
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -786,6 +786,9 @@
+ #define INGRESS_SLOW_TICK_RATIO_MASK	GENMASK(29, 16)
+ #define INGRESS_FAST_TICK_MASK		GENMASK(15, 0)
+ 
++#define REG_TXQ_WRED_NORM_PROB		0x0080
++#define REG_TXQ_WRED_DEI_PROB		0x0084
++
+ #define REG_QUEUE_CLOSE_CFG(_n)		(0x00a0 + ((_n) & 0xfc))
+ #define TXQ_DISABLE_CHAN_QUEUE_MASK(_n, _m)	BIT((_m) + (((_n) & 0x3) << 3))
+ 
+@@ -865,10 +868,14 @@
+ #define GLB_SLOW_TICK_RATIO_MASK	GENMASK(29, 16)
+ #define GLB_FAST_TICK_MASK		GENMASK(15, 0)
+ 
++#define REG_TXQ_WRED_NORM_CFG		0x1090
++#define REG_TXQ_WRED_DEI_CFG		0x1094
++
+ #define REG_TXQ_CNGST_CFG		0x10a0
+ #define TXQ_CNGST_DROP_EN		BIT(31)
+ #define TXQ_CNGST_DEI_DROP_EN		BIT(30)
+ #define TXQ_CNGST_DYN_EN		BIT(29)
++#define TXQ_CNGST_WRED_EN		BIT(28)
+ #define TXQ_CNGST_CFG_TRIGGER		BIT(18)
+ #define TXQ_CNGST_PACKET_TRIGGER	BIT(17)
+ #define TXQ_CNGST_TIME_TRIGGER		BIT(16)

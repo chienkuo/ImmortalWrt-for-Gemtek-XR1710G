@@ -1,0 +1,53 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 5a15592..c8435e6 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2846,6 +2846,9 @@ static void airoha_dev_set_xmit_frame_size(struct net_device *netdev)
+ 		airoha_fe_rmw(dev->eth, REG_WAN_MTU0, WAN_MTU0_MASK,
+ 			      FIELD_PREP(WAN_MTU0_MASK,
+ 					 VLAN_ETH_HLEN + len));
++		airoha_fe_rmw(dev->eth, REG_WAN_MTU0, WAN_MTU1_MASK,
++			      FIELD_PREP(WAN_MTU1_MASK,
++					 VLAN_ETH_HLEN + len));
+ 	}
+ }
+ 
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 3c8d296..e6402aa 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2053,7 +2053,9 @@ airoha_ppe_foe_commit_subflow(struct airoha_ppe *ppe,
+ 		 * source mac address
+ 		 */
+ 		hwe.ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID,
+-						    0xf);
++						    0xf) |
++					 (hwe.ipv6.l2.src_mac_hi &
++					  AIROHA_FOE_MAC_PPPOE_ID);
+ 	} else {
+ 		memcpy(&hwe.bridge.l2, &bridge->bridge.l2,
+ 		       sizeof(hwe.bridge.l2));
+@@ -2451,6 +2453,10 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 	if (local)
+ 		goto unlock;
+ 
++	if (FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) !=
++	    PPE_PKT_TYPE_BRIDGE)
++		goto unlock;
++
+ l2_lookup:
+ 	if (generation != ppe->bridge_generation ||
+ 	    state != AIROHA_FOE_STATE_UNBIND)
+@@ -2979,8 +2985,10 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
+ 
+ 	hwe = ppe->foe + hash * sizeof(*hwe);
+ 	if (airoha_is_7581(eth) &&
+-	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, READ_ONCE(hwe->ib1)) ==
+-	    PPE_PKT_TYPE_BRIDGE)
++	    (FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, READ_ONCE(hwe->ib1)) ==
++	     PPE_PKT_TYPE_BRIDGE ||
++	     FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, READ_ONCE(hwe->ib1)) >=
++	     PPE_PKT_TYPE_IPV6_ROUTE_3T))
+ 		return;
+ 
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);

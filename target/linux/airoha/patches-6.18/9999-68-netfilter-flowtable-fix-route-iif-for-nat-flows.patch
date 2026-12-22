@@ -1,0 +1,22 @@
+diff --git a/net/netfilter/nf_flow_table_path.c b/net/netfilter/nf_flow_table_path.c
+index 7c19547..bc47735 100644
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -409,7 +409,7 @@ static int nft_flow_route_routing(const struct nft_pktinfo *pkt,
+ 		fl.u.ip4.daddr = ct->tuplehash[dir].tuple.src.u3.ip;
+ 		fl.u.ip4.saddr = ct->tuplehash[!dir].tuple.src.u3.ip;
+ 		fl.u.ip4.flowi4_oif = nft_in(pkt)->ifindex;
+-		fl.u.ip4.flowi4_iif = this_dst->dev->ifindex;
++		fl.u.ip4.flowi4_iif = LOOPBACK_IFINDEX;
+ 		fl.u.ip4.flowi4_dscp = ip4h_dscp(ip_hdr(pkt->skb));
+ 		fl.u.ip4.flowi4_mark = pkt->skb->mark;
+ 		fl.u.ip4.flowi4_flags = FLOWI_FLAG_ANYSRC;
+@@ -418,7 +418,7 @@ static int nft_flow_route_routing(const struct nft_pktinfo *pkt,
+ 		fl.u.ip6.daddr = ct->tuplehash[dir].tuple.src.u3.in6;
+ 		fl.u.ip6.saddr = ct->tuplehash[!dir].tuple.src.u3.in6;
+ 		fl.u.ip6.flowi6_oif = nft_in(pkt)->ifindex;
+-		fl.u.ip6.flowi6_iif = this_dst->dev->ifindex;
++		fl.u.ip6.flowi6_iif = LOOPBACK_IFINDEX;
+ 		fl.u.ip6.flowlabel = ip6_flowinfo(ipv6_hdr(pkt->skb));
+ 		fl.u.ip6.flowi6_mark = pkt->skb->mark;
+ 		fl.u.ip6.flowi6_flags = FLOWI_FLAG_ANYSRC;

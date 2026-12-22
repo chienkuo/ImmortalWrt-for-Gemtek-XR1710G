@@ -1,0 +1,20 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 6a5a47d..ef08b1a 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2974,8 +2974,15 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
+ 	struct airoha_eth *eth = ppe->eth;
+ 	int ppe_num_stats_entries;
+ 	struct airoha_npu *npu;
++	struct airoha_foe_entry *hwe;
+ 	u32 index;
+ 
++	hwe = ppe->foe + hash * sizeof(*hwe);
++	if (airoha_is_7581(eth) &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, READ_ONCE(hwe->ib1)) ==
++	    PPE_PKT_TYPE_BRIDGE)
++		return;
++
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries < 0)
+ 		return;

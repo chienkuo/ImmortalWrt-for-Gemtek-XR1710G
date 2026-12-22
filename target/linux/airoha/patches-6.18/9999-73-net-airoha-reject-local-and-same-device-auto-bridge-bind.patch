@@ -1,0 +1,26 @@
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index e6402aa..2e089cc 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2276,7 +2276,7 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 	 * this ingress. RX learning runs before the bridge's should_deliver().
+ 	 */
+ 	if (!egress ||
+-	    (egress == ingress &&
++	    ((egress == ingress || egress == skb->dev) &&
+ 	     !br_port_flag_is_set(ingress, BR_HAIRPIN_MODE)) ||
+ 	    (br_port_flag_is_set(ingress, BR_ISOLATED) &&
+ 	     br_port_flag_is_set(egress, BR_ISOLATED)) ||
+diff --git a/net/bridge/br_device.c b/net/bridge/br_device.c
+index 3055a72..b24bb45 100644
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -397,7 +397,7 @@ static int br_fill_forward_path(struct net_device_path_ctx *ctx,
+ 	br_vlan_fill_forward_path_pvid(br, ctx, path);
+ 
+ 	f = br_fdb_find_rcu(br, ctx->daddr, path->bridge.vlan_id);
+-	if (!f)
++	if (!f || test_bit(BR_FDB_LOCAL, &f->flags))
+ 		return -1;
+ 
+ 	dst = READ_ONCE(f->dst);
