@@ -4007,7 +4007,9 @@ static void dpi_acnt_resolve_flow(const struct airoha_acnt_flow_query *q,
 	u8 grp = DPI_AUDIT_GRP_OTHER;
 	u8 mac[ETH_ALEN];
 	u8 mwan_id = 0;
+	u8 qos_qid = 0;
 	bool has_mac = false;
+	bool has_qid = false;
 	bool flow_blocked = false;
 
 	if (!out)
@@ -4070,6 +4072,18 @@ static void dpi_acnt_resolve_flow(const struct airoha_acnt_flow_query *q,
 						(u8)(mwan_id - 1U) :
 						(u8)(15U + mwan_id - 1U);
 				}
+				if (ctm & DPI_MARK_COS_VALID) {
+					qos_qid = (u8)((ctm & DPI_MARK_COS_MASK) >>
+						       DPI_MARK_COS_SHIFT);
+					out->flags |= AIROHA_ACNT_TGT_HAS_QID |
+						      ((qos_qid & 0x7U) <<
+						       AIROHA_ACNT_TGT_QID_SHIFT);
+				} else if (mwan_id >= 1U && READ_ONCE(dpi_cfg.enabled)) {
+					qos_qid = READ_ONCE(dpi_cfg.default_cos) & 0x7U;
+					out->flags |= AIROHA_ACNT_TGT_HAS_QID |
+						      ((qos_qid & 0x7U) <<
+						       AIROHA_ACNT_TGT_QID_SHIFT);
+				}
 				nf_ct_put(ct);
 			}
 		}
@@ -4086,7 +4100,16 @@ static void dpi_acnt_resolve_flow(const struct airoha_acnt_flow_query *q,
 		struct dpi_tuple_key okey;
 
 #ifdef CONFIG_NF_CONNTRACK_MARK
-		mwan_id = (u8)((READ_ONCE(ct->mark) >> 16) & 0xffU);
+		{
+			u32 ctm = READ_ONCE(ct->mark);
+
+			mwan_id = (u8)((ctm >> 16) & 0xffU);
+			if (ctm & DPI_MARK_COS_VALID) {
+				qos_qid = (u8)((ctm & DPI_MARK_COS_MASK) >>
+					       DPI_MARK_COS_SHIFT);
+				has_qid = true;
+			}
+		}
 #endif
 		if (dpi_tuple_from_ct(ot, &okey)) {
 			u32 khash = dpi_tuple_hash(&okey);
@@ -4099,6 +4122,11 @@ static void dpi_acnt_resolve_flow(const struct airoha_acnt_flow_query *q,
 				       fe->audit_grp <= DPI_AUDIT_GRP_MAX) ?
 				      fe->audit_grp : DPI_AUDIT_GRP_OTHER;
 				flow_blocked = !!(fe->flags & DPI_FFLAG_ANY_BLOCKED);
+				if (!has_qid && (fe->flags & DPI_FFLAG_COS_VALID) &&
+				    fe->cos <= 7U) {
+					qos_qid = fe->cos;
+					has_qid = true;
+				}
 				if (fe->has_mac) {
 					ether_addr_copy(mac, fe->lan_mac);
 					has_mac = true;
@@ -4108,6 +4136,13 @@ static void dpi_acnt_resolve_flow(const struct airoha_acnt_flow_query *q,
 		}
 		nf_ct_put(ct);
 	}
+	if (!has_qid && READ_ONCE(dpi_cfg.enabled)) {
+		qos_qid = READ_ONCE(dpi_cfg.default_cos) & 0x7U;
+		has_qid = true;
+	}
+	if (has_qid)
+		out->flags |= AIROHA_ACNT_TGT_HAS_QID |
+			      ((qos_qid & 0x7U) << AIROHA_ACNT_TGT_QID_SHIFT);
 
 	if (!is_ul && !has_mac && is_valid_ether_addr(q->dst_mac)) {
 		ether_addr_copy(mac, q->dst_mac);

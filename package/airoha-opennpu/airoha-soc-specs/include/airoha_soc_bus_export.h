@@ -37,6 +37,9 @@ struct airoha_gdm2_recovery_stats {
 #define AIROHA_ACNT_G2_DISABLED 0x7fU
 
 #define AIROHA_ACNT_TGT_BYPASS_OFFLOAD BIT(0)
+#define AIROHA_ACNT_TGT_HAS_QID        BIT(1)
+#define AIROHA_ACNT_TGT_QID_SHIFT      5
+#define AIROHA_ACNT_TGT_QID_MASK       GENMASK(7, 5)
 
 enum airoha_acnt_egress_type {
 	AIROHA_ACNT_EGRESS_QDMA  = 0,

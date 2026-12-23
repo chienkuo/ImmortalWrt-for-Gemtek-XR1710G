@@ -113,6 +113,8 @@ enum airoha_xpon_attr {
 	AIROHA_XPON_A_ONU_MAC,         /* binary 6 bytes (runtime pon0 ONU MAC; all-zeros restores factory) */
 	AIROHA_XPON_A_FACTORY_MAC,     /* binary 6 bytes (read-only factory pon0 MAC captured at probe) */
 	AIROHA_XPON_A_ONU_MAC_OVERRIDE,/* u8: 1 if runtime ONU MAC override is active */
+	AIROHA_XPON_A_RX_POWER_01UW,   /* u32: 0.1 uW units (SFF-8472 native) */
+	AIROHA_XPON_A_TX_POWER_01UW,   /* u32: 0.1 uW units (SFF-8472 native) */
 	__AIROHA_XPON_A_MAX,
 };
 #define AIROHA_XPON_A_MAX (__AIROHA_XPON_A_MAX - 1)
@@ -122,6 +124,7 @@ enum airoha_xpon_event {
 	AIROHA_XPON_EVENT_LINE_DOWN = 2,
 	AIROHA_XPON_EVENT_TCONT_RETIRED = 3,
 	AIROHA_XPON_EVENT_KEY_ROTATED = 4,
+	AIROHA_XPON_EVENT_ALLOC_ASSIGNED = 5,
 };
 
 /* -------------------------------------------------------------------------

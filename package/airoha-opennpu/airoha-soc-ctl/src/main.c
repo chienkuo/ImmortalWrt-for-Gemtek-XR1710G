@@ -944,6 +944,8 @@ struct bosa_result {
 	uint32_t bias_ua;
 	uint32_t tx_power_uw;
 	uint32_t rx_power_uw;
+	uint32_t tx_power_01uw;
+	uint32_t rx_power_01uw;
 	uint8_t tx_disable;
 	int seen;
 };
@@ -979,6 +981,12 @@ static int xpon_bosa_cb(struct airoha_nl *nl, uint8_t cmd, uint8_t version,
 	rc = get_attr_u32(attrs, attrs_len, AIROHA_XPON_A_RX_POWER_UW, &out->rx_power_uw);
 	if (rc < 0)
 		goto fail;
+	if (get_attr_u32(attrs, attrs_len, AIROHA_XPON_A_TX_POWER_01UW,
+			 &out->tx_power_01uw) < 0)
+		out->tx_power_01uw = out->tx_power_uw * 10U;
+	if (get_attr_u32(attrs, attrs_len, AIROHA_XPON_A_RX_POWER_01UW,
+			 &out->rx_power_01uw) < 0)
+		out->rx_power_01uw = out->rx_power_uw * 10U;
 	rc = get_attr_u8(attrs, attrs_len, AIROHA_XPON_A_TX_DISABLE, &out->tx_disable);
 	if (rc < 0)
 		goto fail;
@@ -1017,9 +1025,11 @@ static int cmd_xpon_bosa(void)
 		json_string(bosa.vendor);
 		printf(",\"temperature_mc\":%" PRId32 ",\"voltage_mv\":%" PRIu32
 		       ",\"bias_ua\":%" PRIu32 ",\"tx_power_uw\":%" PRIu32
-		       ",\"rx_power_uw\":%" PRIu32 ",\"tx_disable\":%s}\n",
+		       ",\"rx_power_uw\":%" PRIu32 ",\"tx_power_01uw\":%" PRIu32
+		       ",\"rx_power_01uw\":%" PRIu32 ",\"tx_disable\":%s}\n",
 		       bosa.temperature_mc, bosa.voltage_mv, bosa.bias_ua,
 		       bosa.tx_power_uw, bosa.rx_power_uw,
+		       bosa.tx_power_01uw, bosa.rx_power_01uw,
 		       bosa.tx_disable ? "true" : "false");
 	} else {
 		printf("BOSA vendor: %s\n", bosa.vendor[0] != '\0' ? bosa.vendor : "(unknown)");
@@ -1029,10 +1039,12 @@ static int cmd_xpon_bosa(void)
 		       (double)bosa.voltage_mv / 1000.0, bosa.voltage_mv);
 		printf("Bias current: %.3f mA (%" PRIu32 " uA)\n",
 		       (double)bosa.bias_ua / 1000.0, bosa.bias_ua);
-		printf("TX power: %.3f mW (%" PRIu32 " uW)\n",
-		       (double)bosa.tx_power_uw / 1000.0, bosa.tx_power_uw);
-		printf("RX power: %.3f mW (%" PRIu32 " uW)\n",
-		       (double)bosa.rx_power_uw / 1000.0, bosa.rx_power_uw);
+		printf("TX power: %.4f mW (%.1f uW)\n",
+		       (double)bosa.tx_power_01uw / 10000.0,
+		       (double)bosa.tx_power_01uw / 10.0);
+		printf("RX power: %.4f mW (%.1f uW)\n",
+		       (double)bosa.rx_power_01uw / 10000.0,
+		       (double)bosa.rx_power_01uw / 10.0);
 		printf("TX disable: %s\n", bosa.tx_disable ? "yes" : "no");
 	}
 	return 0;
