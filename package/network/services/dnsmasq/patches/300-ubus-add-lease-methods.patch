@@ -13,10 +13,10 @@ Signed-off-by: Pierre Gaufillet <pierre.gaufillet@bergamote.eu>
 ---
 --- a/src/dnsmasq.h
 +++ b/src/dnsmasq.h
-@@ -1646,6 +1646,7 @@ char *host_from_dns(struct in_addr addr)
- void lease_clock_poll(void);
- time_t lease_clock_check(time_t now);
- #endif
+@@ -1644,6 +1644,7 @@ char *host_from_dns(struct in_addr addr)
+ 
+ /* lease.c */
+ #ifdef HAVE_DHCP
 +struct dhcp_lease *lease_get_all(void);
  void lease_update_file(time_t now);
  void lease_update_dns(int force);
