@@ -25,7 +25,7 @@ index 690b840..178683f 100644
  
 +		/* Wait for readers that resolved the previous RX device. */
 +		synchronize_net();
-+		drv_flow_offload_flush(local, vlansdata, sta, NULL, 0);
++		drv_flow_offload_flush(local, vlansdata, sta, NULL);
 +		netevent_bridge_path_change(vlansdata->dev, sta->sta.addr);
 +
  		if (test_sta_flag(sta, WLAN_STA_AUTHORIZED)) {
