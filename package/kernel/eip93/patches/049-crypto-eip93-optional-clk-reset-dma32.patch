@@ -1,0 +1,89 @@
+From: Airoha Open SoC Clean-Room Project <noreply@openwrt.org>
+Subject: [PATCH] crypto: eip93 - enable optional clock/reset and 32-bit DMA mask
+
+Airoha AN7581 device trees may specify an optional crypto clock and
+reset line on crypto@1fb70000 and require an explicit 32-bit DMA mask
+for the EIP-93 descriptor/data rings on ARM64 systems with >3 GiB RAM
+or high physical address layouts.
+
+Acquire optional clock and reset controls cleanly during probe (with
+devm reset re-assert on teardown) and set a 32-bit coherent/streaming
+DMA mask before allocating descriptor rings.
+
+Signed-off-by: Airoha Open SoC Clean-Room Project <noreply@openwrt.org>
+---
+ eip93-main.c | 34 ++++++++++++++++++++++++++++++++++
+ eip93-main.h |  2 ++
+ 2 files changed, 36 insertions(+)
+
+--- a/eip93-main.h
++++ b/eip93-main.h
+@@ -12,6 +12,7 @@
+ #include <crypto/internal/hash.h>
+ #include <crypto/internal/skcipher.h>
+ #include <linux/bitfield.h>
++#include <linux/reset.h>
+ #include <linux/interrupt.h>
+ 
+ #define EIP93_RING_BUSY_DELAY		500
+@@ -101,6 +102,7 @@ struct eip93_device {
+ 	void __iomem		*base;
+ 	struct device		*dev;
+ 	struct clk		*clk;
++	struct reset_control	*rst;
+ 	int			irq;
+ 	struct eip93_ring		*ring;
+ 	struct crypto_queue		queue;
+--- a/eip93-main.c
++++ b/eip93-main.c
+@@ -395,6 +395,11 @@ static void eip93_cleanup(struct eip93_d
+ 	idr_destroy(&eip93->ring->crypto_async_idr);
+ }
+ 
++static void eip93_reset_assert(void *data)
++{
++	reset_control_assert(data);
++}
++
+ static int eip93_crypto_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -402,6 +407,10 @@ static int eip93_crypto_probe(struct pla
+ 	u32 ver, algo_flags;
+ 	int ret;
+ 
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to set 32-bit DMA mask\n");
++
+ 	eip93 = devm_kzalloc(dev, sizeof(*eip93), GFP_KERNEL);
+ 	if (!eip93)
+ 		return -ENOMEM;
+@@ -409,6 +418,27 @@ static int eip93_crypto_probe(struct pla
+ 	eip93->dev = dev;
+ 	platform_set_drvdata(pdev, eip93);
+ 
++	eip93->clk = devm_clk_get_optional_enabled(dev, NULL);
++	if (IS_ERR(eip93->clk))
++		return dev_err_probe(dev, PTR_ERR(eip93->clk),
++				     "failed to enable crypto clock\n");
++
++	eip93->rst = devm_reset_control_get_optional_exclusive(dev, NULL);
++	if (IS_ERR(eip93->rst))
++		return dev_err_probe(dev, PTR_ERR(eip93->rst),
++				     "failed to get crypto reset\n");
++
++	if (eip93->rst) {
++		ret = reset_control_deassert(eip93->rst);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "failed to deassert crypto reset\n");
++		ret = devm_add_action_or_reset(dev, eip93_reset_assert,
++					       eip93->rst);
++		if (ret)
++			return ret;
++	}
++
+ 	eip93->base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(eip93->base))
+ 		return PTR_ERR(eip93->base);

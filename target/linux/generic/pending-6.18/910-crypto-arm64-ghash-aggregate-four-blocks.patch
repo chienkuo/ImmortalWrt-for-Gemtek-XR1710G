@@ -1,0 +1,1155 @@
+From: LGA1150 <9155358+LGA1150@users.noreply.github.com>
+Subject: [PATCH] crypto: arm64/ghash - interleave scalar and NEON work
+
+Compute four GHASH products together. Split eight of the nine 32-bit
+products per block at 16 bits and use byte rotations for the ninth.
+Overlap scalar reduction with NEON work on the next four blocks.
+
+Cross the inner word sums so two rotated XORs form the inputs to
+the ninth product. Finish the high-limb join in scalar registers.
+Keep 25 key vectors, two masks and five temporary vectors in NEON
+registers. The Cortex-A53 model issues the 311 instructions in 156
+cycles per 64 bytes. Save x19-x22 in a 32-byte frame for calls of
+at least three blocks. The repeating loop never touches the stack.
+
+Pass the accumulator in registers to the one- and two-block tails.
+Handle a three-block prefix without reading before the input and
+retain the original helper for padded final blocks.
+
+Keep the raw key and four reflected powers in an 80-byte context for
+little-endian arm64. Leave the CE AES-GCM path and the Crypto API
+algorithm names and priorities unchanged.
+
+Link: https://github.com/LGA1150/linux/commit/7e1d8a750c6bc3d561a53b71351b7733429a4bf0
+Signed-off-by: LGA1150 <9155358+LGA1150@users.noreply.github.com>
+---
+
+--- a/arch/arm64/crypto/ghash-ce-core.S
++++ b/arch/arm64/crypto/ghash-ce-core.S
+@@ -358,6 +358,1066 @@
+ SYM_TYPED_FUNC_START(pmull_ghash_update_p8)
+ 	__pmull_ghash	p8
+ SYM_FUNC_END(pmull_ghash_update_p8)
++
++#ifndef CONFIG_CPU_BIG_ENDIAN
++	.text
++
++	/*
++	 * Copyright (C) 2026 LGA1150
++	 *
++	 * x0 counts blocks, x1 points to the GHASH accumulator, x2 to
++	 * input and x3 to the reflected powers H through H^4.
++	 *
++	 * Fold (Y ^ X1) H^4, X2 H^3, X3 H^2 and X4 H together before
++	 * reduction.  Split eight of the nine 32-bit Karatsuba products
++	 * per block at 16 bits.  For the ninth, use byte rotations to
++	 * form four products in parallel.
++	 *
++	 * v17/v18 hold the low/high limbs of H and H^2 and v19/v20 those
++	 * of H^3 and H^4.  v1/v2 hold the XORs of the 64-bit limbs and
++	 * v31/v16 hold adjacent word XORs.  Rotate [L0,U0,L1,U1] to
++	 * [U1,L0,U0,L1] to match the crossed data pairs.  EOR with
++	 * ROR #32 forms two four-word sums at once.  Read back the
++	 * product lanes in reverse order to undo the exchange.
++	 *
++	 * Keep 25 key vectors and two masks live, leaving v23 and v27-v30
++	 * for temporaries.  Join the high-limb products in scalar registers
++	 * after the transfers to free a full-width NEON issue slot.
++	 */
++SYM_FUNC_START(pmull_ghash_update_p8_4x)
++	/* x5 is a multiple of four for the three-block prefix. */
++	adrp		x4, .Lpmull_p8_4x_masks
++	subs		x5, x0, #3
++	add		x4, x4, :lo12:.Lpmull_p8_4x_masks
++	b.lo		.Ltiny
++	stp		x19, x20, [sp, #-32]!
++	ld2		{v17.2d-v18.2d}, [x3], #32
++	ldr		q25, [x4]
++	ld2		{v19.2d-v20.2d}, [x3]
++	ldr		q21, [x4, #32]
++	eor		v1.16b, v17.16b, v18.16b
++	stp		x21, x22, [sp, #16]
++	tst		x5, #3
++	b.eq		.Llead3
++
++	/* Load the first group while preparing the key permutations. */
++	trn1		v31.4s, v17.4s, v18.4s
++	ldr		x19, [x2, #56]
++	trn2		v23.4s, v17.4s, v18.4s
++	ldr		x5, [x2, #24]
++	trn1		v16.4s, v19.4s, v20.4s
++	ldr		x4, [x2, #40]
++	eor		v2.16b, v19.16b, v20.16b
++	ldr		x10, [x2, #48]
++	eor		v31.16b, v31.16b, v23.16b
++	ldr		x13, [x2, #16]
++	trn2		v23.4s, v19.4s, v20.4s
++	ldr		x16, [x2, #8]
++	rev16		v12.16b, v19.16b
++	ldr		x15, [x2, #32]
++	eor		v16.16b, v16.16b, v23.16b
++	ldr		x17, [x2], #64
++	rev16		v4.16b, v18.16b
++	ldr		x21, [x1]
++	uzp1		v8.4s, v31.4s, v16.4s
++	ldr		x20, [x1, #8]
++	uzp2		v23.4s, v31.4s, v16.4s
++	sub		x0, x0, #4
++.Lloaded:
++	ext		v31.16b, v31.16b, v31.16b, #12
++	rev		x19, x19
++	ext		v16.16b, v16.16b, v16.16b, #12
++	rev		x5, x5
++	eor		v8.16b, v8.16b, v23.16b
++	rev16		v7.16b, v31.16b
++	trn1		v22.8h, v17.8h, v19.8h
++	rev		x4, x4
++	trn2		v23.8h, v17.8h, v19.8h
++	rev		x10, x10
++	rev16		v9.16b, v16.16b
++	rev		x13, x13
++	eor		v22.16b, v22.16b, v23.16b
++	rev		x16, x16
++	trn1		v13.8h, v18.8h, v20.8h
++	rev		x15, x15
++	trn2		v23.8h, v18.8h, v20.8h
++	rev		x17, x17
++	rev16		v3.16b, v22.16b
++	eor		x16, x16, x21
++	eor		v13.16b, v13.16b, v23.16b
++	eor		x17, x17, x20
++	trn1		v14.8h, v31.8h, v16.8h
++	eor		x22, x19, x19, lsr #16
++	trn2		v23.8h, v31.8h, v16.8h
++	eor		x21, x5, x5, lsl #16
++	rev16		v5.16b, v20.16b
++	and		x22, x22, #0xffff0000ffff
++	eor		v14.16b, v14.16b, v23.16b
++	bic		x21, x21, #0xffff0000ffff
++	trn1		v15.8h, v1.8h, v2.8h
++	orr		x22, x22, x21
++	trn2		v23.8h, v1.8h, v2.8h
++	eor		x12, x4, x4, lsr #16
++	rev16		v6.16b, v13.16b
++	eor		x20, x16, x16, lsl #16
++	eor		v15.16b, v15.16b, v23.16b
++	and		x12, x12, #0xffff0000ffff
++	rev16		v11.16b, v1.16b
++	bic		x20, x20, #0xffff0000ffff
++	rev16		v24.16b, v2.16b
++	orr		x12, x12, x20
++	rev16		v10.16b, v14.16b
++	eor		x14, x10, x10, lsr #16
++	rev16		v0.16b, v15.16b
++	eor		x7, x13, x13, lsl #16
++	tbl		v26.16b, {v8.16b}, v21.16b
++	fmov		d27, x19
++	fmov		d28, x5
++	rev16		v29.16b, v17.16b
++	eor		x6, x15, x15, lsr #16
++	pmull		v30.8h, v27.8b, v17.8b
++	bic		x7, x7, #0xffff0000ffff
++	pmull		v23.8h, v28.8b, v19.8b
++	fmov		v27.d[1], x4
++	eor		v30.16b, v30.16b, v23.16b
++	pmull		v23.8h, v27.8b, v29.8b
++	pmull2		v29.8h, v27.16b, v29.16b
++	pmull2		v27.8h, v27.16b, v17.16b
++	eor		v29.16b, v23.16b, v29.16b
++	pmull		v23.8h, v28.8b, v12.8b
++	eor		v27.16b, v30.16b, v27.16b
++	fmov		v28.d[1], x16
++	fmov		d30, x22
++	eor		v29.16b, v29.16b, v23.16b
++	pmull2		v23.8h, v28.16b, v19.16b
++	pmull2		v28.8h, v28.16b, v12.16b
++	eor		v27.16b, v27.16b, v23.16b
++	eor		v23.16b, v29.16b, v28.16b
++	pmull		v28.8h, v30.8b, v22.8b
++	shl		v29.4s, v23.4s, #8
++	tbl		v23.16b, {v23.16b}, v25.16b
++	eor		v27.16b, v27.16b, v29.16b
++	pmull		v29.8h, v30.8b, v3.8b
++	fmov		v30.d[1], x12
++	eor		v27.16b, v23.16b, v27.16b
++	pmull2		v23.8h, v30.16b, v22.16b
++	pmull2		v30.8h, v30.16b, v3.16b
++	eor		v28.16b, v28.16b, v23.16b
++	eor		v23.16b, v29.16b, v30.16b
++	fmov		d29, x10
++	fmov		x9, d27
++	shl		v30.4s, v23.4s, #8
++	tbl		v23.16b, {v23.16b}, v25.16b
++	eor		v28.16b, v28.16b, v30.16b
++	eor		v30.16b, v23.16b, v28.16b
++	pmull		v28.8h, v29.8b, v18.8b
++	pmull		v23.8h, v29.8b, v4.8b
++	fmov		v29.d[1], x15
++	fmov		x8, v27.d[1]
++	eor		v27.16b, v27.16b, v30.16b
++	b		.Lpaired
++	.align		4
++.Lfour_loop:
++	/* Finish the old state while preparing the next 64 bytes. */
++	tbl		v28.16b, {v28.16b}, v25.16b
++	ldr		x4, [x2, #40]
++	eor		v27.16b, v27.16b, v23.16b
++	ldr		x19, [x2, #56]
++	eor		v23.16b, v28.16b, v27.16b
++	ldr		x5, [x2, #24]
++	pmull		v27.8h, v29.8b, v1.8b
++	rev		x4, x4
++	pmull		v28.8h, v29.8b, v11.8b
++	rev		x19, x19
++	fmov		v29.d[1], x15
++	fmov		x15, d30
++	eor		v30.16b, v30.16b, v23.16b
++	rev		x5, x5
++	pmull2		v23.8h, v29.16b, v1.16b
++	eor		x22, x19, x19, lsr #16
++	pmull2		v29.8h, v29.16b, v11.16b
++	and		x22, x22, #0xffff0000ffff
++	eor		v27.16b, v27.16b, v23.16b
++	eor		x21, x5, x5, lsl #16
++	fmov		d23, x14
++	fmov		x14, v30.d[1]
++	eor		v28.16b, v28.16b, v29.16b
++	bic		x21, x21, #0xffff0000ffff
++	pmull		v29.8h, v23.8b, v2.8b
++	orr		x22, x22, x21
++	fmov		x21, d30
++	fmov		d30, x20
++	eor		v27.16b, v27.16b, v29.16b
++	eor		x20, x14, x14, lsr #32
++	pmull		v29.8h, v23.8b, v24.8b
++	and		x14, x20, #0xffffffff
++	fmov		v23.d[1], x17
++	fmov		v30.d[1], x6
++	eor		v28.16b, v28.16b, v29.16b
++	ldr		x17, [x2, #8]
++	pmull2		v29.8h, v23.16b, v2.16b
++	eor		x6, x21, x21, lsr #32
++	pmull2		v23.8h, v23.16b, v24.16b
++	and		x6, x6, #0xffffffff
++	eor		v27.16b, v27.16b, v29.16b
++	eor		x12, x12, x14, lsl #16
++	eor		v29.16b, v28.16b, v23.16b
++	eor		x6, x15, x6, lsl #16
++	pmull		v28.8h, v30.8b, v15.8b
++	eor		x13, x6, x13
++	shl		v23.4s, v29.4s, #8
++	eor		x7, x12, x7
++	tbl		v29.16b, {v29.16b}, v25.16b
++	eor		x6, x16, x13, lsl #32
++	eor		v27.16b, v27.16b, v23.16b
++	eor		x12, x9, x7, lsl #32
++	eor		v23.16b, v29.16b, v27.16b
++	eor		x14, x8, x13, lsr #32
++	fmov		x15, d23
++	fmov		x13, v23.d[1]
++	pmull		v27.8h, v30.8b, v0.8b
++	eor		x8, x10, x7, lsr #32
++	pmull2		v29.8h, v30.16b, v0.16b
++	rev		x9, x17
++	pmull2		v30.8h, v30.16b, v15.16b
++	eor		x6, x8, x6
++	eor		v27.16b, v27.16b, v29.16b
++	eor		x8, x6, x12
++	eor		v29.16b, v28.16b, v30.16b
++	eor		x6, x8, x14
++	shl		v28.4s, v27.4s, #8
++	eor		x8, x8, x12, lsl #63
++	tbl		v30.16b, {v27.16b}, v25.16b
++	eor		x7, x8, x12, lsl #62
++	eor		v27.16b, v29.16b, v28.16b
++	eor		x6, x6, x12, lsr #1
++	eor		v28.16b, v30.16b, v27.16b
++	eor		x8, x7, x12, lsl #57
++	eor		v27.16b, v23.16b, v28.16b
++	eor		x10, x6, x12, lsr #2
++	fmov		d28, x11
++	fmov		x6, d27
++	fmov		v28.d[1], x3
++	fmov		x7, v27.d[1]
++	rev32		v27.8h, v8.8h
++	eor		x10, x10, x12, lsr #7
++	pmull		v29.8h, v28.8b, v8.8b
++	eor		x6, x6, x6, lsr #32
++	pmull2		v30.8h, v28.16b, v8.16b
++	and		x6, x6, #0xffffffff
++	pmull		v23.8h, v28.8b, v27.8b
++	eor		x7, x7, x7, lsr #32
++	eor		v29.16b, v29.16b, v30.16b
++	and		x7, x7, #0xffffffff
++	pmull2		v30.8h, v28.16b, v27.16b
++	eor		x6, x15, x6, lsl #16
++	tbl		v27.16b, {v28.16b}, v21.16b
++	eor		x12, x13, x7, lsl #16
++	eor		v30.16b, v30.16b, v23.16b
++	eor		x7, x6, x12
++	pmull		v23.8h, v28.8b, v26.8b
++	eor		x8, x8, x6
++	pmull2		v28.8h, v28.16b, v26.16b
++	eor		x10, x10, x12
++	fmov		x12, d30
++	fmov		x6, v30.d[1]
++	pmull		v30.8h, v27.8b, v8.8b
++	eor		x10, x10, x8, lsl #63
++	pmull2		v27.8h, v27.16b, v8.16b
++	eor		x6, x12, x6
++	eor		v28.16b, v23.16b, v28.16b
++	eor		x10, x10, x8, lsl #62
++	eor		v23.16b, v30.16b, v27.16b
++	eor		x6, x6, x6, lsr #32
++	eor		v27.16b, v28.16b, v23.16b
++	and		x12, x6, #0xffffffff
++	fmov		x16, d27
++	fmov		x13, v27.d[1]
++	fmov		x15, d29
++	fmov		x6, v29.d[1]
++	fmov		d27, x19
++	fmov		d28, x5
++	rev16		v29.16b, v17.16b
++	eor		x13, x16, x13
++	pmull		v30.8h, v27.8b, v17.8b
++	eor		x7, x7, x12, lsl #16
++	pmull		v23.8h, v28.8b, v19.8b
++	lsr		x12, x13, #48
++	fmov		v27.d[1], x4
++	eor		x13, x15, x13, lsl #8
++	eor		v30.16b, v30.16b, v23.16b
++	eor		x13, x13, x12, lsl #24
++	pmull		v23.8h, v27.8b, v29.8b
++	eor		x12, x13, x12, lsl #56
++	pmull2		v29.8h, v27.16b, v29.16b
++	eor		x6, x12, x6
++	pmull2		v27.8h, v27.16b, v17.16b
++	eor		x15, x6, x7
++	eor		v29.16b, v23.16b, v29.16b
++	eor		x10, x10, x8, lsl #57
++	pmull		v23.8h, v28.8b, v12.8b
++	eor		x10, x10, x15, lsr #32
++	eor		v27.16b, v30.16b, v27.16b
++	eor		x16, x9, x10
++	fmov		v28.d[1], x16
++	fmov		d30, x22
++	eor		v29.16b, v29.16b, v23.16b
++	ldr		x6, [x2, #32]
++	pmull2		v23.8h, v28.16b, v19.16b
++	ldr		x12, [x2, #16]
++	pmull2		v28.8h, v28.16b, v12.16b
++	eor		x9, x4, x4, lsr #16
++	eor		v27.16b, v27.16b, v23.16b
++	eor		x10, x16, x16, lsl #16
++	eor		v23.16b, v29.16b, v28.16b
++	bic		x7, x10, #0xffff0000ffff
++	pmull		v28.8h, v30.8b, v22.8b
++	ldr		x10, [x2, #48]
++	shl		v29.4s, v23.4s, #8
++	rev		x13, x12
++	tbl		v23.16b, {v23.16b}, v25.16b
++	and		x9, x9, #0xffff0000ffff
++	eor		v27.16b, v27.16b, v29.16b
++	orr		x12, x9, x7
++	pmull		v29.8h, v30.8b, v3.8b
++	eor		x7, x13, x13, lsl #16
++	fmov		v30.d[1], x12
++	rev		x10, x10
++	eor		v27.16b, v23.16b, v27.16b
++	eor		x8, x8, x15, lsl #32
++	pmull2		v23.8h, v30.16b, v22.16b
++	ldr		x9, [x2], #64
++	pmull2		v30.8h, v30.16b, v3.16b
++	eor		x11, x14, x8
++	eor		v28.16b, v28.16b, v23.16b
++	rev		x15, x6
++	eor		v23.16b, v29.16b, v30.16b
++	rev		x17, x9
++	fmov		d29, x10
++	fmov		x9, d27
++	shl		v30.4s, v23.4s, #8
++	eor		x6, x15, x15, lsr #16
++	tbl		v23.16b, {v23.16b}, v25.16b
++	eor		x14, x10, x10, lsr #16
++	eor		v28.16b, v28.16b, v30.16b
++	eor		x11, x11, x8, lsr #1
++	eor		v30.16b, v23.16b, v28.16b
++	bic		x7, x7, #0xffff0000ffff
++	pmull		v28.8h, v29.8b, v18.8b
++	eor		x11, x11, x8, lsr #2
++	pmull		v23.8h, v29.8b, v4.8b
++	eor		x11, x11, x8, lsr #7
++	fmov		v29.d[1], x15
++	fmov		x8, v27.d[1]
++	eor		v27.16b, v27.16b, v30.16b
++	eor		x17, x17, x11
++.Lpaired:
++	/* Common entry after the low-limb products. */
++	pmull2		v30.8h, v29.16b, v18.16b
++	and		x3, x14, #0xffff0000ffff
++	pmull2		v29.8h, v29.16b, v4.16b
++	orr		x3, x3, x7
++	eor		v28.16b, v28.16b, v30.16b
++	eor		x11, x17, x17, lsl #16
++	fmov		d30, x13
++	fmov		x14, d27
++	eor		v29.16b, v23.16b, v29.16b
++	and		x6, x6, #0xffff0000ffff
++	pmull		v23.8h, v30.8b, v20.8b
++	eor		x21, x19, x10
++	fmov		x7, v27.d[1]
++	fmov		d27, x3
++	eor		v28.16b, v28.16b, v23.16b
++	bic		x11, x11, #0xffff0000ffff
++	pmull		v23.8h, v30.8b, v5.8b
++	orr		x6, x6, x11
++	fmov		v30.d[1], x17
++	fmov		v27.d[1], x6
++	eor		v29.16b, v29.16b, v23.16b
++	eor		x20, x19, x19, lsr #32
++	pmull2		v23.8h, v30.16b, v20.16b
++	eor		x11, x5, x5, lsr #32
++	pmull2		v30.8h, v30.16b, v5.16b
++	eor		x19, x15, x15, lsr #32
++	eor		v28.16b, v28.16b, v23.16b
++	eor		x14, x14, x14, lsr #32
++	eor		v23.16b, v29.16b, v30.16b
++	bfi		x19, x20, #32, #32
++	pmull		v29.8h, v27.8b, v13.8b
++	eor		x20, x10, x10, lsr #32
++	shl		v30.4s, v23.4s, #8
++	and		x14, x14, #0xffffffff
++	tbl		v23.16b, {v23.16b}, v25.16b
++	eor		x10, x16, x16, lsr #32
++	eor		v28.16b, v28.16b, v30.16b
++	eor		x9, x9, x14, lsl #16
++	eor		v30.16b, v23.16b, v28.16b
++	eor		x14, x5, x13
++	pmull2		v28.8h, v27.16b, v13.16b
++	eor		x5, x13, x13, lsr #32
++	pmull		v23.8h, v27.8b, v6.8b
++	eor		x13, x17, x17, lsr #32
++	pmull2		v27.8h, v27.16b, v6.16b
++	bfi		x5, x10, #32, #32
++	eor		v28.16b, v29.16b, v28.16b
++	bfi		x13, x11, #32, #32
++	eor		v29.16b, v23.16b, v27.16b
++	eor		x11, x4, x4, lsr #32
++	fmov		d27, x19
++	fmov		x10, d30
++	shl		v23.4s, v29.4s, #8
++	bfi		x20, x11, #32, #32
++	tbl		v29.16b, {v29.16b}, v25.16b
++	eor		x17, x16, x17
++	eor		v28.16b, v28.16b, v23.16b
++	eor		x15, x4, x15
++	fmov		v27.d[1], x20
++	fmov		x4, v30.d[1]
++	eor		v23.16b, v29.16b, v28.16b
++	eor		x11, x20, x19, ror #32
++	pmull		v28.8h, v27.8b, v31.8b
++	eor		x20, x22, x3
++	pmull		v29.8h, v27.8b, v7.8b
++	eor		x19, x6, x6, lsr #32
++	pmull2		v30.8h, v27.16b, v31.16b
++	eor		x22, x22, x22, lsr #32
++	pmull2		v27.8h, v27.16b, v7.16b
++	eor		x3, x3, x3, lsr #32
++	eor		v28.16b, v28.16b, v30.16b
++	eor		x6, x12, x6
++	fmov		d30, x13
++	fmov		x16, d23
++	eor		v27.16b, v29.16b, v27.16b
++	eor		x12, x12, x12, lsr #32
++	pmull		v29.8h, v30.8b, v16.8b
++	bfi		x19, x22, #32, #32
++	fmov		x22, v23.d[1]
++	fmov		d23, x19
++	eor		v28.16b, v28.16b, v29.16b
++	bfi		x3, x12, #32, #32
++	pmull		v29.8h, v30.8b, v9.8b
++	eor		x16, x16, x10
++	fmov		v30.d[1], x5
++	fmov		v23.d[1], x3
++	eor		v27.16b, v27.16b, v29.16b
++	eor		x12, x16, x16, lsr #32
++	pmull2		v29.8h, v30.16b, v16.16b
++	eor		x16, x22, x4
++	pmull2		v30.8h, v30.16b, v9.16b
++	and		x12, x12, #0xffffffff
++	eor		v28.16b, v28.16b, v29.16b
++	subs		x0, x0, #4
++	eor		v29.16b, v27.16b, v30.16b
++	eor		x7, x7, x7, lsr #32
++	pmull		v27.8h, v23.8b, v14.8b
++	and		x3, x7, #0xffffffff
++	shl		v30.4s, v29.4s, #8
++	eor		x7, x16, x16, lsr #32
++	tbl		v29.16b, {v29.16b}, v25.16b
++	eor		x16, x10, x12, lsl #16
++	eor		v28.16b, v28.16b, v30.16b
++	and		x12, x7, #0xffffffff
++	eor		v30.16b, v29.16b, v28.16b
++	eor		x10, x8, x3, lsl #16
++	pmull2		v28.8h, v23.16b, v14.16b
++	eor		x8, x4, x12, lsl #16
++	pmull		v29.8h, v23.8b, v10.8b
++	eor		x3, x5, x13, ror #32
++	pmull2		v23.8h, v23.16b, v10.16b
++	eor		x7, x9, x10
++	eor		v27.16b, v27.16b, v28.16b
++	eor		x13, x16, x8
++	eor		v28.16b, v29.16b, v23.16b
++	fmov		d29, x21
++	fmov		x12, v30.d[1]
++	shl		v23.4s, v28.4s, #8
++	b.hs		.Lfour_loop
++	/* Restore x19-x22 as the last group drains. */
++	tbl		v28.16b, {v28.16b}, v25.16b
++	ldr		x22, [sp, #24]
++	eor		v27.16b, v27.16b, v23.16b
++	eor		v23.16b, v28.16b, v27.16b
++	ands		x0, x0, #3
++	pmull		v27.8h, v29.8b, v1.8b
++	pmull		v28.8h, v29.8b, v11.8b
++	fmov		v29.d[1], x15
++	fmov		x15, d30
++	eor		v30.16b, v30.16b, v23.16b
++	ldr		x21, [sp, #16]
++	pmull2		v23.8h, v29.16b, v1.16b
++	pmull2		v29.8h, v29.16b, v11.16b
++	eor		v27.16b, v27.16b, v23.16b
++	fmov		d23, x14
++	fmov		x4, v30.d[1]
++	eor		v28.16b, v28.16b, v29.16b
++	pmull		v29.8h, v23.8b, v2.8b
++	fmov		x5, d30
++	fmov		d30, x20
++	eor		v27.16b, v27.16b, v29.16b
++	eor		x4, x4, x4, lsr #32
++	pmull		v29.8h, v23.8b, v24.8b
++	and		x4, x4, #0xffffffff
++	fmov		v23.d[1], x17
++	fmov		v30.d[1], x6
++	eor		v28.16b, v28.16b, v29.16b
++	eor		x6, x12, x4, lsl #16
++	pmull2		v29.8h, v23.16b, v2.16b
++	eor		x12, x5, x5, lsr #32
++	pmull2		v23.8h, v23.16b, v24.16b
++	and		x12, x12, #0xffffffff
++	eor		v27.16b, v27.16b, v29.16b
++	ldr		x20, [sp, #8]
++	eor		v29.16b, v28.16b, v23.16b
++	eor		x5, x15, x12, lsl #16
++	pmull		v28.8h, v30.8b, v15.8b
++	eor		x13, x5, x13
++	shl		v23.4s, v29.4s, #8
++	eor		x5, x6, x7
++	tbl		v29.16b, {v29.16b}, v25.16b
++	eor		x4, x16, x13, lsl #32
++	eor		v27.16b, v27.16b, v23.16b
++	eor		x9, x9, x5, lsl #32
++	eor		v23.16b, v29.16b, v27.16b
++	eor		x14, x8, x13, lsr #32
++	fmov		x15, d23
++	fmov		x13, v23.d[1]
++	pmull		v27.8h, v30.8b, v0.8b
++	eor		x8, x10, x5, lsr #32
++	pmull2		v29.8h, v30.16b, v0.16b
++	ldr		x19, [sp], #32
++	pmull2		v30.8h, v30.16b, v15.16b
++	eor		x6, x8, x4
++	eor		v27.16b, v27.16b, v29.16b
++	eor		x4, x6, x9
++	eor		v29.16b, v28.16b, v30.16b
++	eor		x6, x4, x14
++	shl		v28.4s, v27.4s, #8
++	eor		x4, x4, x9, lsl #63
++	tbl		v30.16b, {v27.16b}, v25.16b
++	eor		x5, x4, x9, lsl #62
++	eor		v27.16b, v29.16b, v28.16b
++	eor		x4, x6, x9, lsr #1
++	eor		v28.16b, v30.16b, v27.16b
++	eor		x8, x5, x9, lsl #57
++	eor		v27.16b, v23.16b, v28.16b
++	eor		x10, x4, x9, lsr #2
++	fmov		d28, x11
++	fmov		x6, d27
++	fmov		v28.d[1], x3
++	fmov		x7, v27.d[1]
++	rev32		v27.8h, v8.8h
++	eor		x10, x10, x9, lsr #7
++	pmull		v29.8h, v28.8b, v8.8b
++	eor		x6, x6, x6, lsr #32
++	pmull2		v30.8h, v28.16b, v8.16b
++	and		x6, x6, #0xffffffff
++	pmull		v23.8h, v28.8b, v27.8b
++	eor		x7, x7, x7, lsr #32
++	eor		v29.16b, v29.16b, v30.16b
++	and		x7, x7, #0xffffffff
++	pmull2		v30.8h, v28.16b, v27.16b
++	eor		x6, x15, x6, lsl #16
++	tbl		v27.16b, {v28.16b}, v21.16b
++	eor		x12, x13, x7, lsl #16
++	eor		v30.16b, v30.16b, v23.16b
++	eor		x7, x6, x12
++	pmull		v23.8h, v28.8b, v26.8b
++	eor		x8, x8, x6
++	pmull2		v28.8h, v28.16b, v26.16b
++	eor		x10, x10, x12
++	fmov		x12, d30
++	fmov		x6, v30.d[1]
++	pmull		v30.8h, v27.8b, v8.8b
++	eor		x10, x10, x8, lsl #63
++	pmull2		v27.8h, v27.16b, v8.16b
++	eor		x6, x12, x6
++	eor		v28.16b, v23.16b, v28.16b
++	eor		x10, x10, x8, lsl #62
++	eor		v23.16b, v30.16b, v27.16b
++	eor		x6, x6, x6, lsr #32
++	eor		v27.16b, v28.16b, v23.16b
++	and		x12, x6, #0xffffffff
++	fmov		x16, d27
++	fmov		x13, v27.d[1]
++	fmov		x15, d29
++	fmov		x6, v29.d[1]
++	eor		x13, x16, x13
++	eor		x7, x7, x12, lsl #16
++	lsr		x12, x13, #48
++	eor		x6, x6, x15
++	eor		x6, x6, x13, lsl #8
++	eor		x10, x10, x8, lsl #57
++	eor		x7, x7, x12, lsl #56
++	eor		x6, x6, x12, lsl #24
++	eor		x15, x6, x7
++	eor		x10, x10, x15, lsr #32
++	eor		x8, x8, x15, lsl #32
++	eor		x11, x14, x8
++	eor		x13, x8, x8, lsr #5
++	eor		x11, x11, x8, lsr #1
++	eor		x11, x11, x13, lsr #2
++	b.ne		.Lshort
++	stp		x10, x11, [x1]
++.Ldone:
++	ret
++
++.Ltiny:
++	/* x4 already points to the masks.  Skip all loads for zero blocks. */
++	cbz		x0, .Ldone
++	ldr		q26, [x4, #16]
++	tbz		x0, #1, .Ltiny1
++	ld2		{v17.2d-v18.2d}, [x3]
++	ldp		q21, q22, [x4, #32]
++	trn1		v31.4s, v17.4s, v18.4s
++	ldr		x10, [x1]
++	trn2		v25.4s, v17.4s, v18.4s
++	ldr		x11, [x1, #8]
++	eor		v31.16b, v31.16b, v25.16b
++	ldr		x8, [x2, #16]
++	eor		v1.16b, v17.16b, v18.16b
++	ldr		x9, [x2, #24]
++
++.Ltwo_common:
++	/*
++	 * Both callers have Y in x10/x11 and X2 in x8/x9.  Load X1
++	 * alongside the key shuffles and XOR Y into its reversed limbs.
++	 */
++	tbl		v12.16b, {v31.16b}, v21.16b
++	ldr		x6, [x2]
++	rev32		v15.8h, v31.8h
++	ldr		x7, [x2, #8]
++	tbl		v25.16b, {v17.16b}, v21.16b
++	rev		x8, x8
++	rev32		v16.8h, v17.8h
++	rev		x9, x9
++	tbl		v29.16b, {v18.16b}, v21.16b
++	rev		x6, x6
++	rev32		v30.8h, v18.8h
++	rev		x7, x7
++	tbl		v19.16b, {v1.16b}, v21.16b
++	eor		x7, x7, x10
++	rev32		v4.8h, v1.8h
++	eor		x6, x6, x11
++	/*
++	 * Reconstruct the two 64-bit lanes of each product in parallel.
++	 * For a lane, let U be the packed byte diagonal, V the product
++	 * with halfwords exchanged in each word, and W the XOR of the
++	 * two odd rotations.  With t = W >> 48, the result is
++	 *
++	 *   U ^ (((V ^ (V >> 32)) & 0xffffffff) << 16)
++	 *     ^ (W << 8) ^ (t << 24) ^ (t << 56).
++	 *
++	 * Fill scalar slots with the V and W corrections.  Later groups
++	 * keep W in vectors to make room for the reduction.  x14/x15 are
++	 * the inner products, x3/x4 and x5/x6 the two diagonal pairs.
++	 */
++	fmov		d0, x9
++	fmov		d20, x8
++	fmov		v0.d[1], x7
++	fmov		v20.d[1], x6
++	eor		v2.16b, v0.16b, v20.16b
++	trn1		v3.4s, v0.4s, v20.4s
++	trn2		v14.4s, v0.4s, v20.4s
++	eor		v3.16b, v3.16b, v14.16b
++	uzp1		v5.4s, v2.4s, v1.4s
++	uzp2		v8.4s, v2.4s, v1.4s
++	eor		v5.16b, v5.16b, v8.16b
++	pmull		v9.8h, v3.8b, v31.8b
++	pmull2		v14.8h, v3.16b, v31.16b
++	tbl		v13.16b, {v3.16b}, v21.16b
++	pmull		v11.8h, v3.8b, v15.8b
++	pmull		v10.8h, v3.8b, v12.8b
++	pmull2		v12.8h, v3.16b, v12.16b
++	eor		v9.16b, v9.16b, v14.16b
++	pmull2		v15.8h, v3.16b, v15.16b
++	pmull		v14.8h, v13.8b, v31.8b
++	pmull2		v13.8h, v13.16b, v31.16b
++	eor		v10.16b, v10.16b, v12.16b
++	eor		v11.16b, v11.16b, v15.16b
++	fmov		x14, d9
++	fmov		x15, v9.d[1]
++	eor		v10.16b, v10.16b, v14.16b
++	eor		v10.16b, v10.16b, v13.16b
++	fmov		x12, d11
++	fmov		x13, v11.d[1]
++	fmov		x5, d10
++	fmov		x6, v10.d[1]
++	pmull		v9.8h, v0.8b, v17.8b
++	eor		x12, x12, x12, lsr #32
++	pmull2		v14.8h, v0.16b, v17.16b
++	eor		x13, x13, x13, lsr #32
++	tbl		v13.16b, {v0.16b}, v21.16b
++	eor		x14, x14, x5, lsl #8
++	pmull		v11.8h, v0.8b, v16.8b
++	eor		x15, x15, x6, lsl #8
++	pmull		v10.8h, v0.8b, v25.8b
++	and		x12, x12, #0xffffffff
++	pmull2		v12.8h, v0.16b, v25.16b
++	and		x13, x13, #0xffffffff
++	eor		v9.16b, v9.16b, v14.16b
++	lsr		x5, x5, #48
++	pmull2		v15.8h, v0.16b, v16.16b
++	lsr		x6, x6, #48
++	pmull		v14.8h, v13.8b, v17.8b
++	eor		x14, x14, x12, lsl #16
++	pmull2		v13.8h, v13.16b, v17.16b
++	eor		x15, x15, x13, lsl #16
++	eor		v10.16b, v10.16b, v12.16b
++	eor		x14, x14, x5, lsl #24
++	eor		v11.16b, v11.16b, v15.16b
++	eor		x15, x15, x6, lsl #24
++	fmov		x3, d9
++	fmov		x4, v9.d[1]
++	eor		v10.16b, v10.16b, v14.16b
++	eor		x14, x14, x5, lsl #56
++	eor		v10.16b, v10.16b, v13.16b
++	eor		x15, x15, x6, lsl #56
++	fmov		x11, d11
++	fmov		x16, v11.d[1]
++	fmov		x9, d10
++	fmov		x10, v10.d[1]
++	pmull		v9.8h, v20.8b, v18.8b
++	eor		x11, x11, x11, lsr #32
++	pmull2		v14.8h, v20.16b, v18.16b
++	eor		x16, x16, x16, lsr #32
++	tbl		v13.16b, {v20.16b}, v21.16b
++	eor		x3, x3, x9, lsl #8
++	pmull		v11.8h, v20.8b, v30.8b
++	eor		x4, x4, x10, lsl #8
++	pmull		v10.8h, v20.8b, v29.8b
++	and		x11, x11, #0xffffffff
++	pmull2		v12.8h, v20.16b, v29.16b
++	and		x16, x16, #0xffffffff
++	eor		v9.16b, v9.16b, v14.16b
++	lsr		x9, x9, #48
++	pmull2		v15.8h, v20.16b, v30.16b
++	lsr		x10, x10, #48
++	pmull		v14.8h, v13.8b, v18.8b
++	eor		x3, x3, x11, lsl #16
++	pmull2		v13.8h, v13.16b, v18.16b
++	eor		x4, x4, x16, lsl #16
++	eor		v10.16b, v10.16b, v12.16b
++	eor		x3, x3, x9, lsl #24
++	eor		v11.16b, v11.16b, v15.16b
++	eor		x4, x4, x10, lsl #24
++	eor		v10.16b, v10.16b, v14.16b
++	eor		x3, x3, x9, lsl #56
++	eor		v10.16b, v10.16b, v13.16b
++	eor		x4, x4, x10, lsl #56
++	fmov		x12, d11
++	fmov		x13, v11.d[1]
++	tbl		v14.16b, {v10.16b}, v22.16b
++	eor		x14, x14, x3
++	shl		v15.2d, v10.2d, #8
++	eor		x14, x14, x4
++	eor		v9.16b, v9.16b, v14.16b
++	eor		x3, x3, x14, lsl #32
++	eor		v7.16b, v9.16b, v15.16b
++	eor		x4, x4, x14, lsr #32
++	fmov		x5, d7
++	fmov		x6, v7.d[1]
++	pmull		v9.8h, v2.8b, v1.8b
++	eor		x7, x3, x4
++	pmull2		v14.8h, v2.16b, v1.16b
++	eor		x8, x7, x3, lsr #1
++	tbl		v13.16b, {v2.16b}, v21.16b
++	eor		x7, x7, x3, lsl #63
++	pmull		v11.8h, v2.8b, v4.8b
++	eor		x7, x7, x3, lsl #62
++	pmull		v10.8h, v2.8b, v19.8b
++	eor		x8, x8, x3, lsr #2
++	pmull2		v12.8h, v2.16b, v19.16b
++	eor		x7, x7, x3, lsl #57
++	eor		v9.16b, v9.16b, v14.16b
++	eor		x8, x8, x3, lsr #7
++	pmull2		v15.8h, v2.16b, v4.16b
++	eor		x12, x12, x12, lsr #32
++	pmull		v14.8h, v13.8b, v1.8b
++	eor		x13, x13, x13, lsr #32
++	pmull2		v13.8h, v13.16b, v1.16b
++	and		x12, x12, #0xffffffff
++	eor		v10.16b, v10.16b, v12.16b
++	and		x13, x13, #0xffffffff
++	eor		v11.16b, v11.16b, v15.16b
++	eor		x5, x5, x12, lsl #16
++	eor		v10.16b, v10.16b, v14.16b
++	eor		x6, x6, x13, lsl #16
++	eor		v10.16b, v10.16b, v13.16b
++	eor		x15, x15, x5
++	fmov		x11, d11
++	fmov		x16, v11.d[1]
++	tbl		v14.16b, {v10.16b}, v22.16b
++	eor		x15, x15, x6
++	shl		v15.2d, v10.2d, #8
++	eor		x5, x5, x15, lsl #32
++	eor		v9.16b, v9.16b, v14.16b
++	eor		x6, x6, x15, lsr #32
++	eor		v4.16b, v9.16b, v15.16b
++	eor		x7, x7, x5
++	fmov		x9, d4
++	fmov		x10, v4.d[1]
++	ext		v16.16b, v5.16b, v5.16b, #8
++	eor		x8, x8, x5
++	tbl		v12.16b, {v5.16b}, v21.16b
++	eor		x8, x8, x6
++	rev32		v15.8h, v16.8h
++	eor		x11, x11, x11, lsr #32
++	pmull		v9.8h, v5.8b, v16.8b
++	eor		x16, x16, x16, lsr #32
++	pmull		v11.8h, v5.8b, v15.8b
++	and		x11, x11, #0xffffffff
++	pmull		v10.8h, v16.8b, v12.8b
++	and		x16, x16, #0xffffffff
++	pmull2		v14.8h, v16.16b, v12.16b
++	eor		x9, x9, x11, lsl #16
++	tbl		v12.16b, {v11.16b}, v26.16b
++	eor		x10, x10, x16, lsl #16
++	eor		v10.16b, v10.16b, v14.16b
++	/*
++	 * Fold the two diagonals into the middle 64 bits now.  The
++	 * low seven bits of x7 are unchanged, so both paths can use
++	 * the same reduction and insert the last cross term late.
++	 */
++	eor		x14, x9, x10
++	shl		v13.2d, v11.2d, #16
++	eor		x7, x7, x14, lsl #32
++	tbl		v14.16b, {v10.16b}, v22.16b
++	eor		x8, x8, x14, lsr #32
++	shl		v15.2d, v10.2d, #8
++	b		.Lreduce_short
++
++.Lshort:
++	/* v17/v18 still hold H and H^2.  x10 and x11 hold Y. */
++	adrp		x4, .Lpmull_p8_4x_masks
++	zip1		v16.2d, v17.2d, v18.2d
++	add		x4, x4, :lo12:.Lpmull_p8_4x_masks
++	ldr		q22, [x4, #48]
++	ldr		q26, [x4, #16]
++	tbz		x0, #1, .Lone
++
++.Ltwo:
++	/* Undo the key rotation for the two-block tail. */
++	ext		v31.16b, v31.16b, v31.16b, #4
++	ldr		x8, [x2, #16]
++	ldr		x9, [x2, #24]
++	b		.Ltwo_common
++
++.Ltiny1:
++	/* Match the key and accumulator layout of a one-block tail. */
++	ld1		{v16.16b}, [x3]
++	ldp		q21, q22, [x4, #32]
++	ext		v17.16b, v16.16b, v16.16b, #8
++	ldr		x10, [x1]
++	eor		v1.16b, v16.16b, v17.16b
++	ldr		x11, [x1, #8]
++
++.Lone:
++	/* Y is in x10 and x11.  The low half of v1 holds Hlo ^ Hhi. */
++	ldr		x6, [x2]
++	ldr		x7, [x2, #8]
++	rev64		v20.4s, v1.4s
++	tbl		v25.16b, {v16.16b}, v21.16b
++	rev		x6, x6
++	rev32		v8.8h, v16.8h
++	rev		x7, x7
++	zip1		v18.2d, v1.2d, v20.2d
++	eor		x7, x7, x10
++	eor		x6, x6, x11
++
++	/*
++	 * Use both lanes for a single input.  As in the two-block case
++	 * x7 and x8 accumulate the low and high intermediate limbs.
++	 * L(x7) can start before the last 32-bit cross term arrives.
++	 */
++	/* Duplicate the input limb XOR for the mixed product. */
++	fmov		d0, x7
++	eor		x5, x6, x7
++	fmov		v0.d[1], x6
++	uzp1		v3.4s, v0.4s, v16.4s
++	uzp2		v4.4s, v0.4s, v16.4s
++	eor		v3.16b, v3.16b, v4.16b
++	dup		v2.2d, x5
++	ext		v19.16b, v3.16b, v3.16b, #8
++	tbl		v12.16b, {v3.16b}, v21.16b
++	rev32		v15.8h, v19.8h
++	pmull		v9.8h, v3.8b, v19.8b
++	pmull		v11.8h, v3.8b, v15.8b
++	pmull		v10.8h, v19.8b, v12.8b
++	pmull2		v14.8h, v19.16b, v12.16b
++	fmov		x14, d9
++	fmov		x15, v9.d[1]
++	eor		v10.16b, v10.16b, v14.16b
++	fmov		x12, d11
++	fmov		x13, v11.d[1]
++	fmov		x5, d10
++	fmov		x6, v10.d[1]
++	tbl		v30.16b, {v0.16b}, v21.16b
++	eor		x12, x12, x12, lsr #32
++	pmull		v9.8h, v0.8b, v16.8b
++	eor		x13, x13, x13, lsr #32
++	pmull		v11.8h, v0.8b, v8.8b
++	eor		x14, x14, x5, lsl #8
++	pmull		v10.8h, v0.8b, v25.8b
++	eor		x15, x15, x6, lsl #8
++	pmull		v14.8h, v30.8b, v16.8b
++	and		x12, x12, #0xffffffff
++	pmull2		v31.8h, v0.16b, v8.16b
++	and		x13, x13, #0xffffffff
++	eor		v10.16b, v10.16b, v14.16b
++	lsr		x5, x5, #48
++	fmov		x11, d11
++	fmov		x16, v11.d[1]
++	tbl		v14.16b, {v10.16b}, v22.16b
++	lsr		x6, x6, #48
++	shl		v15.2d, v10.2d, #8
++	eor		x14, x14, x12, lsl #16
++	eor		v9.16b, v9.16b, v14.16b
++	eor		x15, x15, x13, lsl #16
++	eor		v6.16b, v9.16b, v15.16b
++	eor		x14, x14, x5, lsl #24
++	fmov		x3, d6
++	fmov		x4, v6.d[1]
++	pmull2		v9.8h, v0.16b, v16.16b
++	eor		x15, x15, x6, lsl #24
++	pmull2		v10.8h, v0.16b, v25.16b
++	eor		x14, x14, x5, lsl #56
++	pmull2		v14.8h, v30.16b, v16.16b
++	eor		x15, x15, x6, lsl #56
++	tbl		v12.16b, {v31.16b}, v26.16b
++	eor		x11, x11, x11, lsr #32
++	eor		v10.16b, v10.16b, v14.16b
++	eor		x16, x16, x16, lsr #32
++	shl		v13.2d, v31.2d, #16
++	and		x11, x11, #0xffffffff
++	tbl		v14.16b, {v10.16b}, v22.16b
++	and		x16, x16, #0xffffffff
++	shl		v15.2d, v10.2d, #8
++	eor		x3, x3, x11, lsl #16
++	eor		v9.16b, v9.16b, v12.16b
++	eor		x4, x4, x16, lsl #16
++	eor		v9.16b, v9.16b, v13.16b
++	eor		x14, x14, x3
++	eor		v9.16b, v9.16b, v14.16b
++	eor		x14, x14, x4
++	eor		v7.16b, v9.16b, v15.16b
++	eor		x3, x3, x14, lsl #32
++	fmov		x5, d7
++	fmov		x6, v7.d[1]
++	rev32		v8.8h, v18.8h
++	eor		x4, x4, x14, lsr #32
++	tbl		v25.16b, {v18.16b}, v21.16b
++	eor		x7, x3, x4
++	tbl		v30.16b, {v2.16b}, v21.16b
++	eor		x8, x7, x3, lsr #1
++	pmull		v9.8h, v2.8b, v18.8b
++	eor		x7, x7, x3, lsl #63
++	pmull		v11.8h, v2.8b, v8.8b
++	eor		x7, x7, x3, lsl #62
++	pmull		v10.8h, v2.8b, v25.8b
++	eor		x8, x8, x3, lsr #2
++	pmull		v14.8h, v30.8b, v18.8b
++	eor		x7, x7, x3, lsl #57
++	pmull2		v31.8h, v2.16b, v8.16b
++	eor		x8, x8, x3, lsr #7
++	eor		v10.16b, v10.16b, v14.16b
++	eor		x15, x15, x5
++	fmov		x11, d11
++	fmov		x16, v11.d[1]
++	tbl		v14.16b, {v10.16b}, v22.16b
++	eor		x15, x15, x6
++	shl		v15.2d, v10.2d, #8
++	eor		x5, x5, x15, lsl #32
++	eor		v9.16b, v9.16b, v14.16b
++	eor		x6, x6, x15, lsr #32
++	eor		v4.16b, v9.16b, v15.16b
++	eor		x7, x7, x5
++	fmov		x9, d4
++	fmov		x10, v4.d[1]
++	pmull2		v9.8h, v2.16b, v18.16b
++	eor		x8, x8, x5
++	pmull2		v10.8h, v2.16b, v25.16b
++	eor		x8, x8, x6
++	pmull2		v14.8h, v30.16b, v18.16b
++	eor		x11, x11, x11, lsr #32
++	tbl		v12.16b, {v31.16b}, v26.16b
++	eor		x16, x16, x16, lsr #32
++	eor		v10.16b, v10.16b, v14.16b
++	and		x11, x11, #0xffffffff
++	shl		v13.2d, v31.2d, #16
++	and		x16, x16, #0xffffffff
++	tbl		v14.16b, {v10.16b}, v22.16b
++	eor		x9, x9, x11, lsl #16
++	shl		v15.2d, v10.2d, #8
++	eor		x10, x10, x16, lsl #16
++
++.Lreduce_short:
++	/* Combine the last partial products and reduce once. */
++	eor		v9.16b, v9.16b, v12.16b
++	eor		x7, x7, x9
++	eor		v9.16b, v9.16b, v13.16b
++	eor		x8, x8, x10
++	eor		v9.16b, v9.16b, v14.16b
++	eor		x8, x8, x7, lsl #63
++	eor		v10.16b, v9.16b, v15.16b
++	eor		x8, x8, x7, lsl #62
++	eor		x8, x8, x7, lsl #57
++	fmov		x12, d10
++	fmov		x13, v10.d[1]
++	eor		x12, x12, x13
++	eor		x7, x7, x12, lsl #32
++	eor		x8, x8, x12, lsr #32
++	eor		x6, x6, x7
++	eor		x6, x6, x7, lsr #1
++	eor		x6, x6, x7, lsr #2
++	eor		x6, x6, x7, lsr #7
++	stp		x8, x6, [x1]
++	ret
++
++	/*
++	 * Start with [0, Y ^ X1, X2, X3].  Put the reversed accumulator
++	 * in the dummy block so the XOR at .Lloaded clears that term.
++	 * Only read the three real blocks.
++	 */
++.Llead3:
++	ldp		x21, x20, [x1]
++	trn1		v31.4s, v17.4s, v18.4s
++	ldr		x19, [x2, #40]
++	trn2		v23.4s, v17.4s, v18.4s
++	ldr		x5, [x2, #8]
++	trn1		v16.4s, v19.4s, v20.4s
++	ldr		x4, [x2, #24]
++	eor		v2.16b, v19.16b, v20.16b
++	ldr		x10, [x2, #32]
++	eor		v31.16b, v31.16b, v23.16b
++	ldr		x15, [x2, #16]
++	trn2		v23.4s, v19.4s, v20.4s
++	ldr		x13, [x2], #48
++	rev16		v12.16b, v19.16b
++	rev		x16, x21
++	eor		v16.16b, v16.16b, v23.16b
++	rev		x17, x20
++	rev16		v4.16b, v18.16b
++	eor		x5, x5, x16
++	uzp1		v8.4s, v31.4s, v16.4s
++	eor		x13, x13, x17
++	uzp2		v23.4s, v31.4s, v16.4s
++	sub		x0, x0, #3
++	b		.Lloaded
++SYM_FUNC_END(pmull_ghash_update_p8_4x)
++
++	.pushsection	.rodata, "a"
++	.align		4
++.Lpmull_p8_4x_masks:
++	/* v25 corrects the 8-bit shift within each 32-bit product. */
++	.byte		255, 2, 3, 2, 255, 6, 7, 6, 255, 10, 11, 10, 255, 14, 15, 14
++	/* v26 corrects the 16-bit shift within each 64-bit product. */
++	.byte		255, 255, 4, 5, 6, 7, 4, 5, 255, 255, 12, 13, 14, 15, 12, 13
++
++	/* v21 rotates bytes within words.  v22 corrects the odd terms. */
++	.byte		1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12
++	.byte		255, 255, 255, 6, 7, 255, 255, 6, 255, 255, 255, 14, 15, 255, 255, 14
++	.popsection
++#endif
+ 
+ 	KS0		.req	v8
+ 	KS1		.req	v9
+--- a/arch/arm64/crypto/ghash-ce-glue.c
++++ b/arch/arm64/crypto/ghash-ce-glue.c
+@@ -50,6 +50,11 @@
+ asmlinkage void pmull_ghash_update_p8(int blocks, u64 dg[], const char *src,
+ 				      u64 const h[][2], const char *head);
+ 
++#define GHASH_POWERS (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? 1 : 4)
++
++asmlinkage void pmull_ghash_update_p8_4x(size_t blocks, u64 dg[], const char *src,
++					 u64 const h[][2]);
++
+ asmlinkage void pmull_gcm_encrypt(int bytes, u8 dst[], const u8 src[],
+ 				  u64 const h[][2], u64 dg[], u8 ctr[],
+ 				  u32 const rk[], int rounds, u8 tag[]);
+@@ -95,8 +100,12 @@
+ 	do {
+ 		int chunk = min(blocks, MAX_BLOCKS);
+ 
+-		ghash_do_simd_update(chunk, ctx->digest, src, key, NULL,
+-				     pmull_ghash_update_p8);
++		kernel_neon_begin();
++		if (GHASH_POWERS == 1)
++			pmull_ghash_update_p8(chunk, ctx->digest, src, key->h, NULL);
++		else
++			pmull_ghash_update_p8_4x(chunk, ctx->digest, src, key->h);
++		kernel_neon_end();
+ 		blocks -= chunk;
+ 		src += chunk * GHASH_BLOCK_SIZE;
+ 	} while (unlikely(blocks > 0));
+@@ -155,6 +164,8 @@
+ 			const u8 *inkey, unsigned int keylen)
+ {
+ 	struct ghash_key *key = crypto_shash_ctx(tfm);
++	be128 h;
++	int i;
+ 
+ 	if (keylen != GHASH_BLOCK_SIZE)
+ 		return -EINVAL;
+@@ -163,6 +174,12 @@
+ 	memcpy(&key->k, inkey, GHASH_BLOCK_SIZE);
+ 
+ 	ghash_reflect(key->h[0], &key->k);
++	h = key->k;
++	for (i = 1; i < GHASH_POWERS; i++) {
++		gf128mul_lle(&h, &key->k);
++		ghash_reflect(key->h[i], &h);
++	}
++	memzero_explicit(&h, sizeof(h));
+ 	return 0;
+ }
+ 
+@@ -172,7 +189,7 @@
+ 	.base.cra_priority	= 150,
+ 	.base.cra_flags		= CRYPTO_AHASH_ALG_BLOCK_ONLY,
+ 	.base.cra_blocksize	= GHASH_BLOCK_SIZE,
+-	.base.cra_ctxsize	= sizeof(struct ghash_key) + sizeof(u64[2]),
++	.base.cra_ctxsize	= sizeof(struct ghash_key) + GHASH_POWERS * sizeof(u64[2]),
+ 	.base.cra_module	= THIS_MODULE,
+ 
+ 	.digestsize		= GHASH_DIGEST_SIZE,
