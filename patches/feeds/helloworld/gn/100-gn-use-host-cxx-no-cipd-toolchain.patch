@@ -1,0 +1,22 @@
+From: naoki66 <naoki66@qq.com>
+Subject: [PATCH] gn: use host CXX to build with host g++ instead of cipd clang
+
+Upstream gn's build/gen.py (2026-12-10 snapshot) now installs a pinned
+hermetic clang toolchain via `cipd` whenever CXX is unset, and fails the
+host build with "FileNotFoundError: cipd executable not found in PATH".
+Setting CXX makes gen.py take its existing fallback path and use the
+OpenWrt host compiler (HOSTCXX) as before.
+---
+diff --git a/gn/Makefile b/gn/Makefile
+index a954e24..0c7fb77 100644
+--- a/gn/Makefile
++++ b/gn/Makefile
+@@ -37,7 +37,7 @@ define Package/gn/description
+ endef
+ 
+ define Host/Configure
+-	$(PYTHON) $(HOST_BUILD_DIR)/build/gen.py \
++	CXX="$(HOSTCXX)" $(PYTHON) $(HOST_BUILD_DIR)/build/gen.py \
+ 		--no-last-commit-position \
+ 		--allow-warnings
+ endef
