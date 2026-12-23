@@ -270,7 +270,10 @@
 			#size-cells = <0>;
 			nvmem-cells = <&eeprom>;
 			nvmem-cell-names = "eeprom";
-			airoha,npu = <&npu>;
+			/* No airoha,npu phandle: mainline npu is disabled and WLAN
+			 * NPU/WED offload is intentionally off with the clean OpenNPU
+			 * driver; this also avoids mt7996 "cannot find device node npu".
+			 */
 			airoha,eth = <&eth>;
 			band@0 {
 				/* 2.4 GHz */
