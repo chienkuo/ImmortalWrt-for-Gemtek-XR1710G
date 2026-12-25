@@ -1,0 +1,83 @@
+From: Akuo <akuo@akuo.org>
+Subject: [PATCH] wifi: mt76: mt7996: handle the NPU in the full-reset (mac_restart) path
+
+Port of nijigenCG fixes 128/9999m: skip NPU-owned RX queues in the
+mt7996_mac_restart NAPI loops (they have no NAPI under NPU), stop the
+NPU before a full chip reset and re-init it with the new rings after
+the WED restart, deferring the NPU RX NAPI schedules until then.
+---
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2489,6 +2489,13 @@
+ 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
+ 			continue;
+ 
++		if (mt76_npu_device_active(mdev) &&
++		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
++			continue;
++
++		if (mt76_queue_is_npu_txfree(&mdev->q_rx[i]))
++			continue;
++
+ 		if (mdev->q_rx[i].ndesc)
+ 			napi_disable(&dev->mt76.napi[i]);
+ 	}
+@@ -2505,8 +2512,18 @@
+ 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
+ 			continue;
+ 
++		if (mt76_npu_device_active(mdev) &&
++		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
++			continue;
++
++		if (mt76_queue_is_npu_txfree(&mdev->q_rx[i]))
++			continue;
++
+ 		if (mdev->q_rx[i].ndesc) {
+ 			napi_enable(&dev->mt76.napi[i]);
++			if (mt76_queue_is_npu_rx(&mdev->q_rx[i]))
++				continue;
++
+ 			local_bh_disable();
+ 			napi_schedule(&dev->mt76.napi[i]);
+ 			local_bh_enable();
+@@ -2558,6 +2575,27 @@
+ 				     MT_INT_TX_RX_DONE_EXT);
+ 	}
+ 
++	if (mt76_npu_device_active(mdev)) {
++		/* The NPU still holds the ring/descriptor addresses from
++		 * before the reset: hand it the new ones.
++		 */
++		ret = __mt7996_npu_hw_init(dev);
++		if (ret) {
++			dev_err(mdev->dev,
++				"NPU re-init after full reset failed: %d\n",
++				ret);
++			goto out;
++		}
++
++		/* Poll the new NPU RX rings after the NPU is reinitialized. */
++		local_bh_disable();
++		for (i = MT_RXQ_NPU0; i <= MT_RXQ_NPU1; i++) {
++			if (mdev->q_rx[i].ndesc)
++				napi_schedule(&mdev->napi[i]);
++		}
++		local_bh_enable();
++	}
++
+ 	/* set the necessary init items */
+ 	ret = mt7996_mcu_set_eeprom(dev);
+ 	if (ret)
+@@ -2669,6 +2707,11 @@
+ 
+ 	dev->recovery.hw_full_reset = true;
+ 
++	/* Quiesce the NPU before the chip is reset; mt7996_mac_restart()
++	 * hands it the new rings afterwards.
++	 */
++	mt7996_npu_hw_stop(dev);
++
+ 	set_bit(MT76_RESTART, &dev->mphy.state);
+ 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
+ 	wake_up(&dev->mt76.mcu.wait);

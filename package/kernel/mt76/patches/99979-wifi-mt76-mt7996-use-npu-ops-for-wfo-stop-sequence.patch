@@ -1,0 +1,40 @@
+From: Akuo <akuo@akuo.org>
+Subject: [PATCH] wifi: mt76: mt7996: use the npu ops for the WFO stop sequence
+
+The clean-room WFO compat npu only implements npu->ops (send/get_msg);
+the mainline airoha_npu *_wait helpers need the mainline npu object.
+Use the inline ops for the three stop-sequence messages instead.
+---
+--- a/mt7996/npu.c
++++ b/mt7996/npu.c
+@@ -607,21 +607,22 @@
+ 	if (!npu)
+ 		return 0;
+ 
+-	err = airoha_npu_wlan_send_msg_wait(npu, 4,
+-					   WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-					   &zero, sizeof(zero), deadline);
++	err = airoha_npu_wlan_send_msg(npu, 4,
++				      WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++				      &zero, sizeof(zero), GFP_KERNEL);
+ 	if (err)
+ 		return err;
+ 
+ 	do {
+-		err = airoha_npu_wlan_get_msg_wait(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
+-						  &info, sizeof(info), deadline);
++		err = airoha_npu_wlan_get_msg(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
++					      &info, sizeof(info), GFP_KERNEL);
+ 		if (err)
+ 			return err;
+ 		if (!info)
+-			return airoha_npu_wlan_send_msg_wait(npu, 6,
+-							    WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-							    &zero, sizeof(zero), deadline);
++			return airoha_npu_wlan_send_msg(npu, 6,
++						      WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++						      &zero, sizeof(zero),
++						      GFP_KERNEL);
+ 		usleep_range(10000, 15000);
+ 	} while (time_before(jiffies, deadline));
+ 

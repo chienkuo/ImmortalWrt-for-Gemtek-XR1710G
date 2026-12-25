@@ -349,6 +349,15 @@ int airoha_npu_find_hart_by_role(u32 role)
 }
 EXPORT_SYMBOL_GPL(airoha_npu_find_hart_by_role);
 
+/* Device pointer of the clean-room NPU (for the mainline API compat shim). */
+struct device *airoha_npu_compat_device(void)
+{
+	struct airoha_npu *np = READ_ONCE(g_npu);
+
+	return np ? np->dev : NULL;
+}
+EXPORT_SYMBOL_GPL(airoha_npu_compat_device);
+
 /* ---------------------------------------------------------------------- */
 /* Mainline WLAN mailbox compatibility path (NPU_FUNC_WIFI = 0)            */
 /*                                                                         */
@@ -2837,6 +2846,9 @@ static struct platform_driver npu_driver = {
 	},
 };
 
+extern int airoha_npu_wfo_compat_register(void);
+extern void airoha_npu_wfo_compat_unregister(void);
+
 static int __init npu_mod_init(void)
 {
 	int ret;
@@ -2862,11 +2874,13 @@ static int __init npu_mod_init(void)
 		mutex_unlock(&npu_family_lock);
 		return ret;
 	}
+	airoha_npu_wfo_compat_register();
 	return 0;
 }
 
 static void __exit npu_mod_exit(void)
 {
+	airoha_npu_wfo_compat_unregister();
 	platform_driver_unregister(&npu_driver);
 	mutex_lock(&npu_family_lock);
 	if (soc_family_registered) {

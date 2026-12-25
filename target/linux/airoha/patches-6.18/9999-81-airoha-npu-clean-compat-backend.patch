@@ -1,0 +1,82 @@
+From: Akuo <akuo@akuo.org>
+Subject: [PATCH] net: airoha: npu: add clean-room OpenNPU compat backend hook
+
+Add an optional compat backend so that airoha_npu_get() can return a
+clean-room NPU object (kmod-airoha-npu, npu@1e800000) when the mainline
+npu node is disabled.  Used by mt76 NPU WLAN offload on XR1710G.
+---
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -347,4 +347,19 @@
+ }
+ #endif
+ 
++
++/*
++ * Optional clean-room OpenNPU compatibility backend.  When the mainline NPU
++ * device is not available (its DT node is disabled), a host driver can
++ * register this backend so that airoha_npu_get() returns an object that
++ * implements the WLAN mailbox/IRQ API over the alternative NPU driver.
++ */
++struct airoha_npu_compat_ops {
++	struct airoha_npu *(*get)(struct device *dev);
++	bool (*put)(struct airoha_npu *npu);
++};
++
++void airoha_npu_register_compat(const struct airoha_npu_compat_ops *ops);
++void airoha_npu_unregister_compat(const struct airoha_npu_compat_ops *ops);
++
+ #endif /* AIROHA_OFFLOAD_H */
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -841,6 +841,22 @@
+ 	regmap_clear_bits(npu->regmap, REG_IRQ_RXDONE(q), NPU_IRQ_RX_MASK(q));
+ }
+ 
++/* ---- clean-room OpenNPU compat backend (see airoha_offload.h) --------- */
++static const struct airoha_npu_compat_ops *airoha_npu_compat_ops;
++
++void airoha_npu_register_compat(const struct airoha_npu_compat_ops *ops)
++{
++	WRITE_ONCE(airoha_npu_compat_ops, ops);
++}
++EXPORT_SYMBOL_GPL(airoha_npu_register_compat);
++
++void airoha_npu_unregister_compat(const struct airoha_npu_compat_ops *ops)
++{
++	if (READ_ONCE(airoha_npu_compat_ops) == ops)
++		WRITE_ONCE(airoha_npu_compat_ops, NULL);
++}
++EXPORT_SYMBOL_GPL(airoha_npu_unregister_compat);
++
+ struct airoha_npu *airoha_npu_get(struct device *dev)
+ {
+ 	struct platform_device *pdev;
+@@ -848,8 +864,14 @@
+ 	struct airoha_npu *npu;
+ 
+ 	np = of_parse_phandle(dev->of_node, "airoha,npu", 0);
+-	if (!np)
++	if (!np) {
++		const struct airoha_npu_compat_ops *compat;
++
++		compat = READ_ONCE(airoha_npu_compat_ops);
++		if (compat)
++			return compat->get(dev);
+ 		return ERR_PTR(-ENODEV);
++	}
+ 
+ 	pdev = of_find_device_by_node(np);
+ 
+@@ -893,6 +915,11 @@
+ 
+ void airoha_npu_put(struct airoha_npu *npu)
+ {
++	const struct airoha_npu_compat_ops *compat;
++
++	compat = READ_ONCE(airoha_npu_compat_ops);
++	if (compat && compat->put && compat->put(npu))
++		return;
+ 	module_put(THIS_MODULE);
+ 	put_device(npu->dev);
+ }
