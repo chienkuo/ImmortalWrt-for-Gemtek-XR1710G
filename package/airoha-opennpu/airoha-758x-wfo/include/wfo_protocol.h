@@ -301,4 +301,54 @@ _Static_assert(sizeof(struct wfo_site_rsp) <= 240, "site rsp fits payload");
  * foreign DMA ring would not be reachable by the firmware without the
  * verified silicon ring programming sequence. */
 
+
+/* -------------------------------------------------------------------------
+ * WFO3 MT7996 telemetry snapshot.
+ *
+ * The MT7996 WFO backend (microkernel 0.1111+) no longer publishes the WFO1
+ * npu_wfo_ctrl block at WFO_SHMEM_CTRL_OFF.  It writes a live telemetry
+ * snapshot there instead; same offset, different magic/layout.  The host
+ * must tell the two apart by the magic word.
+ * ------------------------------------------------------------------------- */
+#define WFO_MT7996_TELEM_MAGIC        0x57464F33u /* "WFO3" */
+#define WFO_MT7996_TELEM_COMPAT_VER   1111u
+
+#define WFO_MT7996_STATE_SRAM_READY     (1u << 0)
+#define WFO_MT7996_STATE_RRO_ACTIVE     (1u << 1)
+#define WFO_MT7996_STATE_TX_ACTIVE      (1u << 2)
+#define WFO_MT7996_STATE_SLOW_ACTIVE    (1u << 3)
+#define WFO_MT7996_STATE_TXDONE_ACTIVE  (1u << 4)
+#define WFO_MT7996_STATE_STOP_REQ       (1u << 5)
+
+struct npu_wfo_mt7996_telem {
+    uint32_t magic;
+    uint32_t compat_ver;
+    uint32_t wifi_profile;
+    uint32_t state_flags;
+    uint32_t rx_buf_free;
+    uint32_t rx_buf_total;
+    uint32_t tx_buf_free;
+    uint32_t tx_buf_total;
+    uint32_t pg_buf_free;
+    uint32_t pg_buf_total;
+    uint32_t rro_ind_cmds;
+    uint32_t rro_msdus_fast;
+    uint32_t rro_msdus_slow;
+    uint32_t rro_ack_sn_writes;
+    uint32_t tdma_tx_enq;
+    uint32_t tdma_tx_fast_free;
+    uint32_t tdma_tx_ppe_miss;
+    uint32_t tdma_rx_pkts;
+    uint32_t tx_fast_pkts;
+    uint32_t tx_slow_pkts;
+    uint32_t txfree_events;
+    uint32_t txfree_tokens;
+    uint32_t hostadpt_tx_pkts;
+    uint32_t hostadpt_rx_pkts;
+    uint32_t pool_rx_fail;
+    uint32_t pool_tx_fail;
+    uint32_t pool_pg_fail;
+    uint32_t mbox_cmds;
+};
+
 #endif /* WFO_PROTOCOL_H */

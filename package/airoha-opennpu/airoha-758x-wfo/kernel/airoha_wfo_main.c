@@ -67,13 +67,26 @@ static inline void wfo_wr32(struct airoha_wfo_dev *w, u32 off, u32 val)
 
 int airoha_wfo_ready(struct airoha_wfo_dev *w)
 {
+    u32 magic, ver;
+
     if (!w || !w->base)
         return 0;
-    if (wfo_rd32(w, WFO_SHMEM_CTRL_OFF + offsetof(struct npu_wfo_ctrl, magic)) !=
-        WFO_CTRL_MAGIC)
-        return 0;
-    return wfo_rd32(w, WFO_SHMEM_CTRL_OFF +
-                       offsetof(struct npu_wfo_ctrl, version)) == WFO_PROTO_VERSION;
+    magic = wfo_rd32(w, WFO_SHMEM_CTRL_OFF);
+    ver = wfo_rd32(w, WFO_SHMEM_CTRL_OFF + 4);
+
+    if (magic == WFO_CTRL_MAGIC)
+        return ver == WFO_PROTO_VERSION;
+    /* WFO3: the MT7996 backend publishes its telemetry snapshot at the same
+     * shared-SRAM offset, so the old npu_wfo_ctrl is gone. */
+    if (magic == WFO_MT7996_TELEM_MAGIC)
+        return ver != 0;
+    return 0;
+}
+
+static bool wfo_is_telem(struct airoha_wfo_dev *w)
+{
+    return w &&
+           wfo_rd32(w, WFO_SHMEM_CTRL_OFF) == WFO_MT7996_TELEM_MAGIC;
 }
 
 void wfo_read_site(struct airoha_wfo_dev *w, unsigned int idx,
@@ -126,6 +139,25 @@ static void wfo_fill_info(struct airoha_wfo_dev *w, struct airoha_wfo_info *info
     info->firmware_ready = ready;
     if (!ready)
         return;
+    if (wfo_is_telem(w)) {
+        u32 sf = wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, state_flags));
+
+        info->wifi_profile = wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, wifi_profile));
+        info->tx_enabled = !!(sf & WFO_MT7996_STATE_TX_ACTIVE);
+        info->rx_enabled = !!(sf & WFO_MT7996_STATE_RRO_ACTIVE);
+        info->tx_accepted =
+            wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, tx_fast_pkts)) +
+            wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, tx_slow_pkts));
+        info->rx_processed =
+            wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, rro_msdus_fast)) +
+            wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, rro_msdus_slow));
+        info->tx_invalid = wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, pool_tx_fail));
+        info->rx_invalid = wfo_rd32(w, c + offsetof(struct npu_wfo_mt7996_telem, pool_rx_fail));
+        info->supported_caps = WFO_CAP_GENERIC_TX | WFO_CAP_GENERIC_RX |
+                               WFO_CAP_SITE_QLIMIT | WFO_CAP_SITE_CODEL;
+        info->unsupported_caps = WFO_CAP_SILICON_RRO;
+        return;
+    }
     info->wifi_profile = wfo_rd32(w, c + offsetof(struct npu_wfo_ctrl, wifi_profile));
     info->supported_caps =
         wfo_rd32(w, c + offsetof(struct npu_wfo_ctrl, supported_rings));
@@ -155,6 +187,11 @@ static long airoha_wfo_ioctl(struct file *file, unsigned int cmd,
     (void)file;
     if (!w)
         return -ENODEV;
+    /* The WFO3 MT7996 firmware has no WFO1 site table / generic ring control
+     * block: only the telemetry snapshot exists at that shared-SRAM offset. */
+    if (wfo_is_telem(w) && cmd != AIROHA_WFO_IOC_GET_INFO &&
+        cmd != AIROHA_WFO_IOC_GET_STATS)
+        return -EOPNOTSUPP;
     switch (cmd) {
     case AIROHA_WFO_IOC_GET_INFO:
     case AIROHA_WFO_IOC_GET_STATS: {
