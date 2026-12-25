@@ -350,6 +350,185 @@ int airoha_npu_find_hart_by_role(u32 role)
 EXPORT_SYMBOL_GPL(airoha_npu_find_hart_by_role);
 
 /* ---------------------------------------------------------------------- */
+/* Mainline WLAN mailbox compatibility path (NPU_FUNC_WIFI = 0)            */
+/*                                                                         */
+/* mt76's NPU/WED init and the clean-room WFO firmware use the upstream   */
+/* airoha_npu WLAN message format: 8-byte header (ifindex:4, func_type:4, */
+/* func_id) followed by up to 248 data bytes.  The mailbox argument uses  */
+/* the mainline layout (block_mode=1, static_buff=0, func_id=0) and the   */
+/* NPU replies in place in the same coherent buffer (DONE bit in CTRL3).  */
+/* ---------------------------------------------------------------------- */
+
+int airoha_npu_wlan_mbox_compat(unsigned int ifindex, unsigned int func_type,
+				unsigned int func_id,
+				const void *data, unsigned int data_len,
+				void *reply, unsigned int reply_cap,
+				unsigned int *ret_status)
+{
+	struct airoha_npu *np = READ_ONCE(g_npu);
+	struct airoha_npu_mbox_slot *slot;
+	union airoha_npu_mbox_arg arg = { .raw = 0 };
+	dma_addr_t addr;
+	unsigned long flags;
+	unsigned int len, seq, val;
+	int idx, ret;
+
+	if (!np)
+		return -ENODEV;
+	if (ifindex > 15 || func_type > 15 || data_len > 240)
+		return -EINVAL;
+
+	len = 8U + data_len;
+
+	mutex_lock(&np->mbox_lock[0]);
+
+	idx = npu_slot_alloc(np);
+	if (idx < 0) {
+		mutex_unlock(&np->mbox_lock[0]);
+		return -ENOSPC;
+	}
+
+	spin_lock_irqsave(&np->slot_lock, flags);
+	slot = &np->slots[idx];
+	memset(slot, 0, NPU_SLOT_SIZE);
+	((u32 *)slot)[0] = (ifindex & 0xFU) | ((func_type & 0xFU) << 4);
+	((u32 *)slot)[1] = func_id;
+	if (data && data_len)
+		memcpy((u8 *)slot + 8, data, data_len);
+	seq = ++np->kick_seq[0];
+	addr = np->slots_dma + (dma_addr_t)idx * NPU_SLOT_SIZE;
+	np->mbox_kicks++;
+	spin_unlock_irqrestore(&np->slot_lock, flags);
+
+	arg.bits.block_mode = 1;
+	arg.bits.static_buff = 0;	/* mainline message layout */
+	arg.bits.func_id = 0;		/* NPU_FUNC_WIFI */
+
+	/* coherent memory -> device ordering before the doorbell */
+	dma_wmb();
+	iowrite32(lower_32_bits(addr), np->mbox + AIROHA_NPU_MBQ_CTRL0(0));
+	iowrite32(len, np->mbox + AIROHA_NPU_MBQ_CTRL1(0));
+	iowrite32(arg.raw, np->mbox + AIROHA_NPU_MBQ_CTRL3(0));
+	wmb();
+	iowrite32(seq, np->mbox + AIROHA_NPU_MBQ_CTRL2(0));
+
+	ret = readl_poll_timeout(np->mbox + AIROHA_NPU_MBQ_CTRL3(0), val,
+				 val & (1U << 1), 25, NPU_MBOX_TIMEOUT_US);
+	if (ret) {
+		spin_lock_irqsave(&np->slot_lock, flags);
+		np->mbox_timeouts++;
+		memset(slot, 0, NPU_SLOT_SIZE);
+		dma_wmb();
+		spin_unlock_irqrestore(&np->slot_lock, flags);
+		dev_warn_ratelimited(np->dev,
+				     "wlan mbox timeout (ifindex %u func %u/%u)\n",
+				     ifindex, func_type, func_id);
+		ret = -ETIMEDOUT;
+	} else {
+		dma_rmb();
+		if (ret_status)
+			*ret_status = (val >> 2) & 0x7U;
+		if (reply && reply_cap) {
+			unsigned int copy = min_t(unsigned int, reply_cap, 240U);
+
+			memcpy(reply, (u8 *)slot + 8, copy);
+		}
+		ret = ((val >> 2) & 0x7U) == 1U ? 0 : -EREMOTEIO;
+	}
+	if (!ret)
+		npu_slot_free(np, idx);
+	/* Timed-out slots stay reserved so the NPU cannot DMA into a reused slot. */
+	mutex_unlock(&np->mbox_lock[0]);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(airoha_npu_wlan_mbox_compat);
+
+/* ---------------------------------------------------------------------- */
+/* /proc/airoha_npu/wlan_mbox: smoke-test the mainline WLAN mailbox path   */
+/*   write: "<ifindex> <func_type> <func_id> [hex data]"                   */
+/*   read : result of the last request                                     */
+/* ---------------------------------------------------------------------- */
+
+static DEFINE_MUTEX(npu_wlan_mbox_lock);
+static char npu_wlan_mbox_last[640] = "no request yet\n";
+
+static int npu_wlan_mbox_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%s", npu_wlan_mbox_last);
+	return 0;
+}
+
+static int npu_wlan_mbox_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, npu_wlan_mbox_proc_show, pde_data(inode));
+}
+
+static ssize_t npu_wlan_mbox_proc_write(struct file *file,
+					const char __user *ubuf,
+					size_t count, loff_t *ppos)
+{
+	char kbuf[600], hex[481], out[600];
+	unsigned int ifindex, ftype, fid;
+	unsigned int status = 0;
+	u8 data[240], reply[240];
+	unsigned int dlen = 0, i, j;
+	int ret;
+
+	if (count == 0 || count >= sizeof(kbuf) - 1)
+		return -EINVAL;
+	if (copy_from_user(kbuf, ubuf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+
+	hex[0] = '\0';
+	if (sscanf(kbuf, "%u %u %u %480s", &ifindex, &ftype, &fid, hex) < 3)
+		return -EINVAL;
+
+	if (strlen(hex) > 0) {
+		size_t hl = strlen(hex);
+
+		if (hl & 1)
+			return -EINVAL;
+		for (i = 0; i < hl / 2; i++) {
+			if (i >= sizeof(data))
+				return -EINVAL;
+			if (sscanf(hex + i * 2, "%2hhx", &data[i]) != 1)
+				return -EINVAL;
+		}
+		dlen = (unsigned int)(hl / 2);
+	}
+
+	memset(reply, 0, sizeof(reply));
+	ret = airoha_npu_wlan_mbox_compat(ifindex, ftype, fid, data, dlen,
+					  reply, sizeof(reply), &status);
+
+	j = scnprintf(out, sizeof(out),
+		      "ifindex=%u func_type=%u func_id=%u datalen=%u -> ret=%d status=%u reply=",
+		      ifindex, ftype, fid, dlen, ret, status);
+	if (!ret) {
+		for (i = 0; i < 32 && j + 3 < sizeof(out); i++)
+			j += scnprintf(out + j, sizeof(out) - j, "%02x", reply[i]);
+	}
+	if (j + 1 < sizeof(out))
+		out[j++] = '\n';
+	out[j] = '\0';
+
+	mutex_lock(&npu_wlan_mbox_lock);
+	strscpy(npu_wlan_mbox_last, out, sizeof(npu_wlan_mbox_last));
+	mutex_unlock(&npu_wlan_mbox_lock);
+
+	return ret ? ret : (ssize_t)count;
+}
+
+static const struct proc_ops npu_wlan_mbox_proc_ops = {
+	.proc_open    = npu_wlan_mbox_proc_open,
+	.proc_read    = seq_read,
+	.proc_write   = npu_wlan_mbox_proc_write,
+	.proc_lseek   = seq_lseek,
+	.proc_release = single_release,
+};
+
+/* ---------------------------------------------------------------------- */
 /* Hart lifecycle                                                         */
 /* ---------------------------------------------------------------------- */
 
@@ -2443,6 +2622,8 @@ static void npu_proc_init(struct airoha_npu *np)
 	proc_create_data("tcn", 0644, np->proc_dir, &npu_tcn_proc_ops, np);
 	proc_create_data("tcn_infer", 0644, np->proc_dir,
 			 &npu_tcn_infer_proc_ops, np);
+	proc_create_data("wlan_mbox", 0644, np->proc_dir,
+			 &npu_wlan_mbox_proc_ops, np);
 }
 
 static void npu_proc_exit(struct airoha_npu *np)
