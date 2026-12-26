@@ -253,6 +253,14 @@ _Static_assert(sizeof(struct npu_shared) == 0x4000, "shared ABI size");
 #define NPU_WFO_STATE_TXDONE_ACTIVE (1u << 4)
 #define NPU_WFO_STATE_STOP_REQ      (1u << 5)
 
+/*
+ * The companion airoha-758x-wfo firmware sources include both this header
+ * and wfo_protocol.h, which carries a byte-identical copy of this struct
+ * (field-for-field verified, same +0x00..+0x6c layout).  Whichever header
+ * is seen first owns the definition.
+ */
+#ifndef NPU_WFO_MT7996_TELEM_DECLARED
+#define NPU_WFO_MT7996_TELEM_DECLARED
 struct npu_wfo_mt7996_telem {
     uint32_t magic;             /* +0x00: NPU_WFO_MT7996_TELEM_MAGIC */
     uint32_t compat_ver;        /* +0x04: e.g. 1111 (0.1111) */
@@ -283,6 +291,7 @@ struct npu_wfo_mt7996_telem {
     uint32_t pool_pg_fail;      /* +0x68 */
     uint32_t mbox_cmds;         /* +0x6c */
 };
+#endif /* NPU_WFO_MT7996_TELEM_DECLARED */
 _Static_assert(sizeof(struct npu_wfo_mt7996_telem) == 112u, "mt7996 telem fits 256B ctrl");
 
 /* Linker-placed packet copy pool (NOLOAD, 16 * 1600 bytes in 480 KiB main SRAM). */

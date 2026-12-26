@@ -320,6 +320,10 @@ _Static_assert(sizeof(struct wfo_site_rsp) <= 240, "site rsp fits payload");
 #define WFO_MT7996_STATE_TXDONE_ACTIVE  (1u << 4)
 #define WFO_MT7996_STATE_STOP_REQ       (1u << 5)
 
+#ifndef NPU_WFO_MT7996_TELEM_DECLARED
+#define NPU_WFO_MT7996_TELEM_DECLARED
+/* Byte-identical twin of the definition in npu-firmware's npu_shared.h;
+ * the WFO firmware TU sees both headers, first inclusion owns it. */
 struct npu_wfo_mt7996_telem {
     uint32_t magic;
     uint32_t compat_ver;
@@ -350,5 +354,6 @@ struct npu_wfo_mt7996_telem {
     uint32_t pool_pg_fail;
     uint32_t mbox_cmds;
 };
+#endif /* NPU_WFO_MT7996_TELEM_DECLARED */
 
 #endif /* WFO_PROTOCOL_H */
