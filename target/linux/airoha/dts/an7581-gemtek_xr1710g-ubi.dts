@@ -124,3 +124,24 @@
 		status = "okay";
 	};
 };
+
+/*
+ * Drop the airoha,npu phandle the shared gemtek common.dtsi pins on the
+ * mt7996 wifi node.  It points at the disabled mainline &npu, so
+ * airoha_npu_get() fails in the of_find_device_by_node() leg — "mt7996e:
+ * cannot find device node npu" — and never consults the clean-room compat
+ * backend, leaving mt76's WLAN NPU/WED path inactive.  With the property
+ * absent, airoha_npu_get() takes the !np leg and returns the compat object
+ * that kmod-airoha-npu registers (airoha_npu_wfo_compat.c, commit
+ * 5ecd555dd6c "bridge mt76 NPU offload to the clean-room NPU").  This
+ * mirrors the non-UBI xr1710g profile, which simply omits the phandle;
+ * common.dtsi is shared with the w1700k (mainline npu stays enabled
+ * there), so a delete-property override is the surgical equivalent.
+ */
+&pcie0 {
+	pcie@0,0 {
+		wifi@0,0 {
+			/delete-property/ airoha,npu;
+		};
+	};
+};
