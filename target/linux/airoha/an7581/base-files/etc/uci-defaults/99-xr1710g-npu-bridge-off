@@ -1,0 +1,22 @@
+#!/bin/sh
+# Copyright (C) 2026 ImmortalWrt-for-Gemtek-XR1710G maintainers
+
+. /lib/functions.sh
+
+main() {
+	# The clean-room Airoha NPU WFO bridge only takes over the MT7996
+	# data rings when the chip WM firmware sends WLAN_INODE_START_STAGE1/2
+	# handoff commands.  The mainline mt7996_wm.bin firmware never sends
+	# them, so with the bridge enabled the NPU consumes zero ring events,
+	# the WM starves its RX buffer pools ~150-215 s after each (re)init
+	# and self-triggers L1 SER (STOP_DMA), escalating into mcu timeout /
+	# full-reset restart storms.  Upstream airoha-758x-wfo documents the
+	# silicon RRO/BA ring attach as not implemented (docs/mt76-hook.md).
+	# Keep the bridge off by default until a WM firmware with NP handoff
+	# support is available; remove this file to opt back in.
+	[ "$(board_name)" = "gemtek,xr1710g-ubi" ] || return 0
+	[ -e /etc/modules.d/90-mt76-npu-off ] && return 0
+	echo "mt76 npu_enable=0" > /etc/modules.d/90-mt76-npu-off
+}
+
+main
