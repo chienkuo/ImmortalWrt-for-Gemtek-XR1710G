@@ -226,7 +226,14 @@ endef
 TARGET_DEVICES += gemtek_xr1710g
 
 define Device/gemtek_xr1710g-ubi
-  DEVICE_DTS := an7581-gemtek-xr1710g-ubi
+  # NOT the hyphen an7581-gemtek-xr1710g-ubi.dts: that layout puts UBI at
+  # 0x00020000, which overlaps the BL2 FIP tail (BL31/BL33 live up to
+  # ~0x53353). Linux UBI attach/WL then recycles those PEBs and destroys the
+  # secure boot chain (observed: BootROM error -80 after a clean restore).
+  # The underscore DTS uses the vendor layout (vendor@0 ro, chainloader@
+  # 0x600000, ubi@0x700000, reserved_bmt@0x1be00000) that the chainloader
+  # and vendor U-Boot actually agree with.
+  DEVICE_DTS := an7581-gemtek_xr1710g-ubi
   $(call Device/gemtek_xr1710g-common)
   # Layout goes into DEVICE_VARIANT (like nokia_xg-040g-md-ubi), not into
   # DEVICE_MODEL: that keeps the title free of a "(...)" suffix and the menu
@@ -234,10 +241,11 @@ define Device/gemtek_xr1710g-ubi
   DEVICE_VARIANT := UBI
   SUPPORTED_DEVICES := gemtek,xr1710g-ubi
   DEVICE_COMPAT_VERSION := 2.0
-  DEVICE_COMPAT_MESSAGE := Firmware requires the XR1710G OpenWrt U-Boot UBI layout \
-       with bl2 at 0x00000000 and the UBI partition extending from \
-       0x00020000 to the end of NAND. Restore the complete 2 MiB stock DSD \
-       main-data image to the static factory volume before booting Linux.
+  DEVICE_COMPAT_MESSAGE := Firmware requires the XR1710G vendor UBI layout \
+       with vendor/chainloader partitions read-only at 0x00000000-0x00700000 \
+       and the system UBI at 0x00700000. Flash it through the chainloader \
+       HTTP recovery (fit volume only); never raw-write below 0x700000 from \
+       Linux. Restore the stock factory calibration volume before booting.
 endef
 TARGET_DEVICES += gemtek_xr1710g-ubi
 

@@ -7,7 +7,7 @@
 ## TL;DR 三步
 
 1. **门 A**（BootROM `Press x`）：XMODEM 递自家的 126K FIP → 启动链在 RAM 里跑起来（证明链本身没坏，只是 flash 里的烂了）
-2. **门 B**（RAM BL2 `Press x to update firmware`）：XMODEM 递 mtd0 头 **512KB** → BL2 把它写回 **flash @0x0** → 冷启动复活到 `ECNT>`（原厂 U-Boot）
+2. **门 B**（RAM BL2 `Press x to update firmware`）：XMODEM 递 mtd0 头 **512KB** → BL2 以它为启动源继续引导 → RAM 里的 `ECNT>`（原厂 U-Boot）
 3. **U-Boot `loadx`**（串口 XMODEM）：把备份的 mtd3（chainloader）/ mtd1（uenv）灌进 RAM 再 `flash write` 回各自分区 → reset → **正常启动**
 
 前提只有一个：**你手上必须有变砖前的 mtd0/mtd1/mtd3 备份**（见 §7 备份方法）。
@@ -22,11 +22,20 @@
 | 12-26 白天 | `sysupgrade -F` 强刷自编译 rebuild11（upstream merge 产物 `7344a3d5…`，已 revert 为 `f6a89450a2f`） |
 | 刷机后 | 无限重启：`Secure key exist` → DRAM log → `ERROR: BL2: Failed to load image id 3 (-80)` → `Press x to load BL31 + U-Boot FIP` → `C` → 死循环 |
 | 12-26 深夜 | TTL 串口救援：门 A → 门 B → loadx，**修复完成，正常启动** |
+| 12-26 深夜–12-27 凌晨 | **复发 ×3**：每次启动进 rebuild11 系统后 `BL2: -80` 再现、mtd3 头变 `UBI#`；验尸锁定真根因（见下） |
+| 12-27 01:05 | 下划线 DTS 重建正确布局镜像 `XR1710G-GOOD-ubi700000.itb`（sha256 `e0051745…`），http_recovery 刷入后以 vendor 四分区布局启动，**终局** |
 
-**根因**：`-F` 跳过了兼容性校验，刷机过程破坏了 flash **0x0–0x80000**（mtd0 前 512KB：
-2KB preloader + 厂签 FIP 启动链）。BL2 自己还能跑（所以有 DRAM log 和报错），但它要
-load 的 image id 3（BL33/U-Boot 一侧）在 FIP 里找不到了 → `-80`。
-UBI 里的内核/rootfs **其实完好**——这次纯粹的只有启动链被毁。
+**根因（终版；最初"刷机毁掉前 512KB"的诊断只对了一半）**：连字符 DTS
+`an7581-gemtek-xr1710g-ubi.dts` 把 **`ubi@0x20000`–闪卡末端的 511MiB**（配合
+`ubi.fm_autoconvert=1`）写成了 UBI 的地契——而原厂启动链的 **FIP 尾巴（idx7/idx8 镜像，
+延伸到约 `0x53353`）恰好越过了 0x20000 这条保护线**。该系统每次启动：UBI attach 把无
+UBI 头的 PEB 当陌生块收编 → 磨损均衡/卷写入认领 → **格式化 FIP 尾巴**。启动一次吃一口，
+几次之后链彻底死掉——完美解释"一启动进 Linux 就砖、纯 U-Boot 怎么折腾都没事"。
+修复 = `target/linux/airoha/image/an7581.mk` 的 `DEVICE_DTS` 换成下划线版
+`an7581-gemtek_xr1710g-ubi`（vendor@0–0x600000 整段只读 + chainloader@0x600000 +
+ubi@0x700000 + reserved_bmt@0x1be00000，与 chainloader/vendor U-Boot 的地界完全咬合）。
+**rebuild11 血统（含 `XR1710G-RECOVERY-USE-THIS-30652d43.itb`——内核 dtb 里
+`partition@20000`×9）是毒家族，其"每次启动重写分区"的指控属实，禁用。**
 
 ## 2. 启动链与分区地图（AN7581GT，512MB SPI-NAND，BMT 固件管理）
 
@@ -50,10 +59,13 @@ UBI 里的内核/rootfs **其实完好**——这次纯粹的只有启动链被�
 - **门 A `Press x to load BL31 + U-Boot FIP`**（砖态链 / BootROM 都会打）：XMODEM 收 FIP，
   **装载进 RAM 直接执行**。NAND 机型要求 TOC 起始、≤ ~126KB（`0x1F800`，正好等于
   TF-A 源码里 BL1 阶段的 `FIP_MAX_SIZE`——我们的 126K 切片一次通过，互为印证）。
-- **门 B `Press x to update firmware`**（RAM 里的 BL2 才会打）：XMODEM 收的文件
-  **写到 NAND flash 偏移 0**，NAND 机型期望 **完整前 512KB**（2KB preloader + FIP）。
-- 两扇门是**接力**关系：门 A 让 BL2 在 RAM 里活过来 → 暖重启（不断电！）→ 门 B 才有机会
-  把 512K 写回 flash。断电 = RAM BL2 蒸发 = 只剩门 A。
+- **门 B `Press x to update firmware`**（RAM 里的 BL2 才会打）：XMODEM 收 **完整前 512KB**
+  （2KB preloader + FIP）。**它的写入行为从未被证实**：两次上传后回读 flash 低区无变化
+  （曾据此判它"不写 flash"），但若门 B 按裸物理寻址写、回读走 BMT 逻辑寻址，那读的根本
+  不是同一块地，判决无法下达。**保守结论：永远不依赖它的写能力，只当接力启动器用**——
+  BL2 从上传镜像里取 BL31/BL33 继续启动，落 `ECNT>`。
+- 两扇门是**接力**关系：门 A 的 126K 切片只含 BL2（BL33 在 FIP 尾部，链已坏时取不到 →
+  落门 B）→ 门 B 的 512K 头含完整链 → 启动进 RAM U-Boot。断电 = RAM BL2 蒸发 = 重新接力。
 
 ### ⚠️ fused 墙（为什么社区镜像在救砖时永远无效）
 
@@ -84,7 +96,7 @@ venv/bin/python door_session.py     # 或 final_session.py（后者到 ECNT> 后
 ```
 
 脚本自动：冷启动等 `Press x` → 递 `mtd0-fip126k.bin` → 设备暖重启 → 等
-`Press x to update firmware` → 递 `mtd0-head512k.bin` → 写 flash@0。
+`Press x to update firmware` → 递 `mtd0-head512k.bin` → BL2 用它接力启动。
 **写入范围只有 0x0–0x80000**，正是灾区；env/chainloader/UBI 全在射程外。
 
 成功标志：冷启动出现 DRAM log → `Hit any key to stop autoboot` → `ECNT>`
@@ -173,6 +185,46 @@ cat /dev/mtd0 > /tmp/mtd0.bin; sha256sum /tmp/mtd0.bin   # 再 tftp/scp 拉回�
 - `ASK-UPSTREAM.md`（社区求助稿）里"求社区 mini-FIP"一段已被 fused 墙结论作废，
   如仍要发帖，改写为 fused 板救援经验交流。
 
+## 10. 终局（12-26 深夜 → 12-27 凌晨）：复发-验尸-根治全记录
+
+### 复发-验尸-根治时间线
+| 时间 | 事件 |
+|---|---|
+| 00:02 | 门 A+门 B 两连 → ECNT> 写入 mtd1/mtd3，回读全对 |
+| 00:4x | 让 rebuild11 系统再启动了一次 → 下次上电 mtd3 头部 = `UBI#`（`55 42 49 23`，UBI 擦头，凶手签名），mtd0 又 `-80` |
+| 00:5x | 拆 `USE-THIS` 的 FIT：内核 dtb `partition@20000`×9、无 `0x700000` —— 与容器 Dec 26 09:54 构建产物字节同大小，毒家族确认 |
+| 01:05 | 容器内切 `DEVICE_DTS` 下划线重编 → 拆箱验尸（无 bl2/@20000/fip，四分区+nvmem 齐）→ `XR1710G-GOOD-ubi700000.itb` |
+| 01:1x | `reflash_now.py`（ECNT> 直连版：loadx→erase→write→回读）重写 mtd0–3 全家 |
+| 01:3x | 上电狂敲回车截住毒系统 autoboot → `flash read 0x600000`+`md.b` 验 `27 05 19 56` → `bootm`+抢键进 chainloader → `http_recovery` → 上传 GOOD |
+| 01:4x | 新系统起来：`/proc/mtd` = **vendor/chainloader/ubi@0x700000/reserved_bmt**，fit 卷 Data bytes=88691835=GOOD 文件大小，循环终结 |
+
+### factory 校准卷不是孤本——可从 mtd2 备份重建（重要资产结论）
+射频校准与 MAC 的**源头在 0x400000–0x600000 的 DSD 分区**（= 本地 mtd2 备份，11-14 版，
+sha256 已验）：文本区含 `wan_mac/lan_mac/serial_number/fan_id/wifi_ssid/wifi_passphrase…`，
+RF EEPROM（`0x7990` 魔数 + 约 2KB 校准表）在 **+0x5000**。
+`system` UBI 被重新格式化（http_recovery 重建卷，factory 卷 data_bytes=0）≠ 校准丢失。
+下划线布局 factory 卷的卷内布局（`an7581-gemtek-common.dtsi`）：
+`eeprom@0x0`（0x1e00）、`wan_mac@0x5000`（二进制 6B）、`lan_mac@0x6000`（二进制 6B，mac-base）。
+重建配方（在 Mac 上构造 64KiB 卷镜像）：
+
+```python
+out = bytearray(0x10000)
+out[0x0000:0x1e00] = mtd2[0x5000:0x6e00]                      # EEPROM
+out[0x5000:0x5006] = 文本 wan_mac 转二进制（00:58:28:D7:3D:17 → bytes）
+out[0x6000:0x6006] = 文本 lan_mac 转二进制（…:18）
+# scp 到设备后：ubiupdatevol /dev/ubi0_3 /tmp/factory_vol.bin && reboot
+```
+
+### 教训重申
+- **门 B 不可信写入，只可接力**（§3 已改）。
+- **BMT 逻辑寻址 vs Linux 物理 mtd 视图是两套地址空间**：0x20000 布局让 Linux 用
+  自己的地图合法蚕食 BMT 侧的启动链地契，回读验证与破坏可以互不可见。
+- **写后必须掉电回读**才许发"修复完成"——当夜最后一次没做就宣布，立刻被 UBI# 打脸。
+- **bananaguard**：ImmortalWrt 自带 ssh 封禁；强杀 expect 会话造成的连续半开会话会吃 BAN
+  （连 password banner 都不发）。远程救援要一次性脚本，别反复敲门。
+
 ---
-*实战：2026-12-26 21:00–23:47 (+08)，设备 Gemtek XR1710G（AN7581GT, secure boot FUSED），
-救援成功，UBI/校准零接触。关键情报来源：OpenWrt 论坛 W1700K 帖 #565（Rondom）。*
+*实战：2026-12-26 21:00 → 2026-12-27 02:00 (+08)，设备 Gemtek XR1710G（AN7581GT,
+secure boot FUSED）。终态：正确布局 ImmortalWrt 运行中，校准源完好可重建 factory 卷。
+关键情报来源：OpenWrt 论坛 W1700K 帖 #565（Rondom）、openwrt/openwrt#22397、
+akorshun/xr1710g-backup-and-flash。*
