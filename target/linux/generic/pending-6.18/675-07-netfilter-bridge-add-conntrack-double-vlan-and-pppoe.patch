@@ -53,7 +53,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  #include <linux/netfilter/nf_tables.h>
  #include <net/netfilter/nf_tables.h>
  
-@@ -143,7 +144,8 @@ static void br_skb_cb_restore(struct sk_
+@@ -147,7 +148,8 @@
  }
  
  static unsigned int nf_ct_br_defrag4(struct sk_buff *skb,
@@ -63,7 +63,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  {
  	u16 zone_id = NF_CT_DEFAULT_ZONE_ID;
  	enum ip_conntrack_info ctinfo;
-@@ -154,6 +156,9 @@ static unsigned int nf_ct_br_defrag4(str
+@@ -158,6 +160,9 @@
  	if (!ip_is_fragment(ip_hdr(skb)))
  		return NF_ACCEPT;
  
@@ -73,7 +73,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	ct = nf_ct_get(skb, &ctinfo);
  	if (ct)
  		zone_id = nf_ct_zone_id(nf_ct_zone(ct), CTINFO2DIR(ctinfo));
-@@ -166,6 +171,8 @@ static unsigned int nf_ct_br_defrag4(str
+@@ -170,6 +175,8 @@
  	if (!err) {
  		br_skb_cb_restore(skb, &cb, IPCB(skb)->frag_max_size);
  		skb->ignore_df = 1;
@@ -82,7 +82,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		return NF_ACCEPT;
  	}
  
-@@ -173,7 +180,8 @@ static unsigned int nf_ct_br_defrag4(str
+@@ -177,7 +184,8 @@
  }
  
  static unsigned int nf_ct_br_defrag6(struct sk_buff *skb,
@@ -92,7 +92,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  {
  #if IS_ENABLED(CONFIG_NF_DEFRAG_IPV6)
  	u16 zone_id = NF_CT_DEFAULT_ZONE_ID;
-@@ -182,6 +190,9 @@ static unsigned int nf_ct_br_defrag6(str
+@@ -186,6 +194,9 @@
  	const struct nf_conn *ct;
  	int err;
  
@@ -102,7 +102,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	ct = nf_ct_get(skb, &ctinfo);
  	if (ct)
  		zone_id = nf_ct_zone_id(nf_ct_zone(ct), CTINFO2DIR(ctinfo));
-@@ -195,7 +206,12 @@ static unsigned int nf_ct_br_defrag6(str
+@@ -199,7 +210,12 @@
  		return NF_STOLEN;
  
  	br_skb_cb_restore(skb, &cb, IP6CB(skb)->frag_max_size);
@@ -116,7 +116,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  #else
  	return NF_ACCEPT;
  #endif
-@@ -237,59 +253,140 @@ static int nf_ct_br_ipv6_check(const str
+@@ -241,63 +257,147 @@
  	return 0;
  }
  
@@ -201,33 +201,30 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		return NF_ACCEPT;
  
 -	switch (skb->protocol) {
--	case htons(ETH_P_IP):
--		if (!pskb_may_pull(skb, sizeof(struct iphdr)))
 +	proto = skb->protocol;
 +
 +	if (ct && nf_ct_zone_id(nf_ct_zone(ct), CTINFO2DIR(ctinfo)) !=
 +			NF_CT_DEFAULT_ZONE_ID) {
 +		offset = nf_ct_bridge_inner(skb, &proto, &pppoe_len, NULL);
 +		if (offset < 0)
- 			return NF_ACCEPT;
++			return NF_ACCEPT;
 +	}
 +
 +	switch (proto) {
-+	case htons(ETH_P_IP):
+ 	case htons(ETH_P_IP):
+-		if (!pskb_may_pull(skb, sizeof(struct iphdr)))
 +		if (!pskb_may_pull(skb, offset + sizeof(struct iphdr)))
-+			goto do_not_track;
+ 			goto invalid;
  
  		len = skb_ip_totlen(skb);
 -		if (pskb_trim_rcsum(skb, len))
--			return NF_ACCEPT;
 +		if (pppoe_len && pppoe_len != len)
-+			goto do_not_track;
++			goto invalid;
 +		if (pskb_trim_rcsum(skb, offset + len))
-+			goto do_not_track;
+ 			return NF_DROP;
  
  		if (nf_ct_br_ip_check(skb))
--			return NF_ACCEPT;
-+			goto do_not_track;
+ 			goto invalid;
  
  		bridge_state.pf = NFPROTO_IPV4;
 -		ret = nf_ct_br_defrag4(skb, &bridge_state);
@@ -235,21 +232,18 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		break;
  	case htons(ETH_P_IPV6):
 -		if (!pskb_may_pull(skb, sizeof(struct ipv6hdr)))
--			return NF_ACCEPT;
 +		if (!pskb_may_pull(skb, offset + sizeof(struct ipv6hdr)))
-+			goto do_not_track;
+ 			goto invalid;
  
  		len = sizeof(struct ipv6hdr) + skb_ipv6_payload_len(skb);
 -		if (pskb_trim_rcsum(skb, len))
--			return NF_ACCEPT;
 +		if (pppoe_len && pppoe_len != len)
-+			goto do_not_track;
++			goto invalid;
 +		if (pskb_trim_rcsum(skb, offset + len))
-+			goto do_not_track;
+ 			return NF_DROP;
  
  		if (nf_ct_br_ipv6_check(skb))
--			return NF_ACCEPT;
-+			goto do_not_track;
+ 			goto invalid;
  
  		bridge_state.pf = NFPROTO_IPV6;
 -		ret = nf_ct_br_defrag6(skb, &bridge_state);
@@ -262,21 +256,27 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 +		goto do_not_track;
  	}
  
--	if (ret != NF_ACCEPT)
--		return ret;
-+	if (ret == NF_ACCEPT)
-+		ret = nf_conntrack_in(skb, &bridge_state);
+ 	if (ret != NF_ACCEPT)
+ 		return ret;
+ 
+-	return nf_conntrack_in(skb, &bridge_state);
++	ret = nf_conntrack_in(skb, &bridge_state);
 +
 +do_not_track:
 +	if (offset && ret == NF_ACCEPT)
 +		skb_reset_network_header(skb);
- 
--	return nf_conntrack_in(skb, &bridge_state);
++
 +	return ret;
+ 
+ invalid:
+ 	nf_reset_ct(skb);
+-	return NF_ACCEPT;
++	ret = NF_ACCEPT;
++	goto do_not_track;
  }
  
  static unsigned int nf_ct_bridge_in(void *priv, struct sk_buff *skb,
-@@ -342,12 +439,22 @@ nf_ct_bridge_refrag(struct sk_buff *skb,
+@@ -350,12 +450,22 @@
  				  struct sk_buff *))
  {
  	struct nf_bridge_frag_data data;
@@ -300,7 +300,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	case htons(ETH_P_IP):
  		nf_br_ip_fragment(state->net, state->sk, skb, &data, output);
  		break;
-@@ -368,11 +475,49 @@ static int nf_ct_bridge_frag_restore(str
+@@ -376,11 +486,49 @@
  {
  	int err;
  
@@ -354,7 +354,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	if (data->vlan_present)
  		__vlan_hwaccel_put_tag(skb, data->vlan_proto, data->vlan_tci);
  	else if (skb_vlan_tag_present(skb))
-@@ -382,6 +527,10 @@ static int nf_ct_bridge_frag_restore(str
+@@ -390,6 +538,10 @@
  	skb_reset_mac_header(skb);
  
  	return 0;

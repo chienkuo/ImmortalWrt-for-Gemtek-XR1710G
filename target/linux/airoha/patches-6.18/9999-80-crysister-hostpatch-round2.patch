@@ -1,7 +1,7 @@
 diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
 --- a/drivers/clk/clk-en7523.c
 +++ b/drivers/clk/clk-en7523.c
-@@ -146,7 +146,8 @@
+@@ -150,7 +150,8 @@
  
  struct en_clk_priv {
  	void __iomem *base;
@@ -11,7 +11,7 @@ diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
  	spinlock_t lock;
  	struct en_serdes_phy_instance *serdes_phys[EN_SERDES_PHY_NUM];
  };
-@@ -983,6 +984,9 @@
+@@ -1271,6 +1272,9 @@
  	priv = dev_get_drvdata(dev);
  	mask = REG_PCI_CONTROL_REFCLK_EN0 | REG_PCI_CONTROL_REFCLK_EN1;
  
@@ -21,7 +21,7 @@ diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
  	guard(spinlock_irqsave)(&priv->lock);
  
  	val = readl(np_base + REG_PCI_CONTROL);
-@@ -1002,6 +1006,11 @@
+@@ -1290,6 +1294,11 @@
  	priv = dev_get_drvdata(dev);
  	mask = REG_PCI_CONTROL_REFCLK_EN0 | REG_PCI_CONTROL_REFCLK_EN1;
  
@@ -33,7 +33,7 @@ diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
  	guard(spinlock_irqsave)(&priv->lock);
  
  	val = readl(np_base + REG_PCI_CONTROL);
-@@ -1353,20 +1362,25 @@
+@@ -1641,20 +1650,25 @@
  	struct en_clk_priv *priv = dev_get_drvdata(rcdev->dev);
  	u32 offset = rst_data->bank_ofs[id / RST_NR_PER_BANK];
  	void __iomem *addr = rst_data->base + offset;
@@ -63,7 +63,7 @@ diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
  	writel(val, addr);
  
  	return 0;
-@@ -1535,6 +1549,9 @@
+@@ -1823,6 +1837,9 @@
  		return -EINVAL;
  	}
  
@@ -73,7 +73,7 @@ diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
  	guard(spinlock_irqsave)(&priv->lock);
  
  	val = readl(priv->base + reg);
-@@ -1626,21 +1643,37 @@
+@@ -1914,21 +1931,37 @@
  
  	priv->base = base;
  
@@ -122,39 +122,34 @@ diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
  
  	ret = en7581_reset_register(&pdev->dev, base, en7581_rst_map,
  				    ARRAY_SIZE(en7581_rst_map), en7581_rst_ofs);
-@@ -1670,15 +1703,26 @@
+@@ -1968,11 +2001,22 @@
+ 	if (ret)
+ 		return ret;
  
- 	priv->base = base;
- 
+-	val = readl(priv->base + REG_RST_CTRL1);
+-	val |= REG_PCIE_HB_RST;
+-	writel(val, priv->base + REG_RST_CTRL1);
+-	val &= ~REG_PCIE_HB_RST;
+-	writel(val, priv->base + REG_RST_CTRL1);
 +	if (of_device_is_compatible(dev->of_node, "syscon")) {
 +		priv->scu_map = syscon_node_to_regmap(dev->of_node);
 +		if (IS_ERR(priv->scu_map))
 +			return PTR_ERR(priv->scu_map);
 +	}
 +
- 	ret = en7581_register_clocks(dev, clk_data, map, base);
- 	if (ret)
- 		return ret;
- 
--	val = readl(base + REG_RST_CTRL1);
--	val |= REG_PCIE_HB_RST;
--	writel(val, base + REG_RST_CTRL1);
--	val &= ~REG_PCIE_HB_RST;
--	writel(val, base + REG_RST_CTRL1);
 +	if (priv->scu_map) {
 +		regmap_set_bits(priv->scu_map, REG_RST_CTRL1, REG_PCIE_HB_RST);
 +		regmap_clear_bits(priv->scu_map, REG_RST_CTRL1, REG_PCIE_HB_RST);
 +	} else {
-+		val = readl(base + REG_RST_CTRL1);
++		val = readl(priv->base + REG_RST_CTRL1);
 +		val |= REG_PCIE_HB_RST;
-+		writel(val, base + REG_RST_CTRL1);
++		writel(val, priv->base + REG_RST_CTRL1);
 +		val &= ~REG_PCIE_HB_RST;
-+		writel(val, base + REG_RST_CTRL1);
++		writel(val, priv->base + REG_RST_CTRL1);
 +	}
  
- 	ret = en7581_reset_register(dev, base, an7583_rst_map,
+ 	ret = en7581_reset_register(dev, priv->base, an7583_rst_map,
  				    ARRAY_SIZE(an7583_rst_map),
-diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
 @@ -4,6 +4,7 @@
@@ -5171,7 +5166,7 @@ diff --git a/drivers/ptp/Makefile b/drivers/ptp/Makefile
 diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
 --- a/drivers/pwm/pwm-airoha.c
 +++ b/drivers/pwm/pwm-airoha.c
-@@ -19,13 +19,18 @@
+@@ -19,14 +19,19 @@
  #include <linux/err.h>
  #include <linux/io.h>
  #include <linux/iopoll.h>
@@ -5183,6 +5178,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
 +#include <linux/mutex.h>
 +#include <linux/of.h>
  #include <linux/platform_device.h>
+ #include <linux/property.h>
  #include <linux/pwm.h>
  #include <linux/regmap.h>
 +#include <linux/slab.h>
@@ -5190,7 +5186,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  #include <linux/types.h>
  
  #define AIROHA_PWM_REG_SGPIO_LED_DATA		0x0024
-@@ -45,6 +50,9 @@
+@@ -46,6 +51,9 @@
  #define AIROHA_PWM_SERIAL_GPIO_FLASH_MODE	BIT(1)
  #define AIROHA_PWM_SERIAL_GPIO_MODE_74HC164	BIT(0)
  
@@ -5200,7 +5196,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  #define AIROHA_PWM_REG_GPIO_FLASH_PRD_SET(_n)	(0x003c + (4 * (_n)))
  #define AIROHA_PWM_REG_GPIO_FLASH_PRD_SHIFT(_n) (16 * (_n))
  #define AIROHA_PWM_GPIO_FLASH_PRD_LOW		GENMASK(15, 8)
-@@ -58,10 +66,26 @@
+@@ -60,10 +68,26 @@
  /* Register map is equal to GPIO flash map */
  #define AIROHA_PWM_REG_SIPO_FLASH_MAP(_n)	(0x0054 + (4 * (_n)))
  
@@ -5224,10 +5220,10 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
 +#define AIROHA_PWM_REG_FAN_EN			0x00bc
 +#define AIROHA_PWM_FAN_EN_BIT			BIT(0)
 +
+ #define AIROHA_PWM_REG_GPIO_FLASH_EN		0x00e0
+ 
  /* GPIO/SIPO flash map handles 8 pins in one register */
- #define AIROHA_PWM_PINS_PER_FLASH_MAP		8
- /* Cycle(Period) registers handles 4 generators in one 32-bit register */
-@@ -70,25 +94,38 @@
+@@ -74,15 +98,23 @@
  #define AIROHA_PWM_BUCKET_PER_FLASH_PROD	2
  
  #define AIROHA_PWM_NUM_BUCKETS			8
@@ -5253,6 +5249,11 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
 +#define AIROHA_PWM_NUM_EXT_HI			16
 +#define AIROHA_PWM_MAX_CHANNELS			(AIROHA_PWM_EXT_HI_BASE + AIROHA_PWM_NUM_EXT_HI)
 +#define AIROHA_PWM_SLOT_FREE			0xff
+ #define EN7581_PWM_NUM_CHANNELS			AIROHA_PWM_MAX_CHANNELS
+ #define AN7589_PWM_NUM_CHANNELS			AIROHA_PWM_NUM_GPIO
+ 
+@@ -95,15 +127,20 @@
+ };
  
  struct airoha_pwm_bucket {
 -	/* Concurrent access protected by PWM core */
@@ -5268,11 +5269,12 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  struct airoha_pwm {
 +	struct device *dev;
  	struct regmap *regmap;
+ 	const struct airoha_pwm_soc_data *soc;
 +	struct mutex lock;
  
  	DECLARE_BITMAP(initialized, AIROHA_PWM_MAX_CHANNELS);
  
-@@ -96,6 +133,12 @@
+@@ -111,6 +148,12 @@
  
  	/* Cache bucket used by each pwm channel */
  	u8 channel_bucket[AIROHA_PWM_MAX_CHANNELS];
@@ -5285,7 +5287,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  };
  
  /* The PWM hardware supports periods between 4 ms and 1 s */
-@@ -107,12 +150,62 @@
+@@ -122,12 +165,62 @@
  /* Duty cycle is relative with 255 corresponding to 100% */
  #define AIROHA_PWM_DUTY_FULL		255
  
@@ -5349,7 +5351,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  		unsigned int sipohwpwm = hwpwm - AIROHA_PWM_NUM_GPIO;
  
  		offset = sipohwpwm / AIROHA_PWM_PINS_PER_FLASH_MAP;
-@@ -122,8 +215,11 @@
+@@ -137,8 +230,11 @@
  		*shift = AIROHA_PWM_REG_GPIO_FLASH_MAP_SHIFT(hwpwm_bit);
  		*addr = AIROHA_PWM_REG_SIPO_FLASH_MAP(offset);
  	} else {
@@ -5363,7 +5365,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  
  		/* One FLASH_MAP register handles 8 pins */
  		*shift = AIROHA_PWM_REG_GPIO_FLASH_MAP_SHIFT(hwpwm_bit);
-@@ -131,6 +227,39 @@
+@@ -146,6 +242,39 @@
  	}
  }
  
@@ -5403,7 +5405,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  static u32 airoha_pwm_get_period_ticks_from_ns(u32 period_ns)
  {
  	return period_ns / AIROHA_PWM_PERIOD_TICK_NS;
-@@ -208,12 +337,17 @@
+@@ -223,12 +352,17 @@
  		u32 bucket_period_ticks = bucket->period_ticks;
  		u32 bucket_duty_ticks = bucket->duty_ticks;
  
@@ -5423,7 +5425,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  		/* We found a matching bucket, exit early */
  		if (duty_ticks == bucket_duty_ticks &&
  		    period_ticks == bucket_period_ticks)
-@@ -265,6 +399,53 @@
+@@ -280,6 +414,53 @@
  	return unused >= 0 ? unused : best;
  }
  
@@ -5477,7 +5479,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  static void airoha_pwm_release_bucket_config(struct airoha_pwm *pc,
  					     unsigned int hwpwm)
  {
-@@ -275,7 +456,10 @@
+@@ -290,7 +471,10 @@
  		return;
  
  	bucket = pc->channel_bucket[hwpwm];
@@ -5489,8 +5491,8 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  }
  
  static int airoha_pwm_apply_bucket_config(struct airoha_pwm *pc, unsigned int bucket,
-@@ -446,12 +630,18 @@
- 	return regmap_set_bits(pc->regmap, addr, AIROHA_PWM_GPIO_FLASH_EN << shift);
+@@ -491,12 +675,18 @@
+ 	return airoha_pwm_flash_enable(pc, hwpwm, true);
  }
  
 -static int airoha_pwm_config(struct airoha_pwm *pc, struct pwm_device *pwm,
@@ -5511,7 +5513,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  	bucket = airoha_pwm_consume_generator(pc, duty_ticks, period_ticks,
  					      hwpwm);
  	if (bucket < 0)
-@@ -463,6 +653,16 @@
+@@ -508,6 +698,16 @@
  		return ret;
  	}
  
@@ -5528,7 +5530,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  	__set_bit(hwpwm, pc->initialized);
  	pc->channel_bucket[hwpwm] = bucket;
  
-@@ -476,7 +676,7 @@
+@@ -521,7 +721,7 @@
  	 * Skip reconfiguring the shift register if the related hwpwm
  	 * is disabled (as it doesn't need to be mapped).
  	 */
@@ -5537,7 +5539,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  		ret = airoha_pwm_sipo_init(pc);
  		if (ret) {
  			airoha_pwm_release_bucket_config(pc, hwpwm);
-@@ -487,13 +687,30 @@
+@@ -532,13 +732,30 @@
  	return 0;
  }
  
@@ -5572,7 +5574,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  
  	/* If no SIPO is used, disable the shift register chip */
  	if (!bitmap_read(pc->initialized,
-@@ -502,6 +719,11 @@
+@@ -547,6 +764,11 @@
  				  AIROHA_PWM_SERIAL_GPIO_FLASH_MODE);
  }
  
@@ -5584,7 +5586,7 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  static int airoha_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
  			    const struct pwm_state *state)
  {
-@@ -509,6 +731,8 @@
+@@ -554,6 +776,8 @@
  	u32 period_ticks, duty_ticks;
  	u32 period_ns, duty_ns;
  
@@ -5593,35 +5595,16 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  	if (!state->enabled) {
  		airoha_pwm_disable(pc, pwm);
  		return 0;
-@@ -548,9 +772,27 @@
- {
- 	struct airoha_pwm *pc = pwmchip_get_drvdata(chip);
- 	int ret, hwpwm = pwm->hwpwm;
-+	int gpio = airoha_pwm_hwpwm_to_gpio(hwpwm);
+@@ -596,6 +820,8 @@
  	u32 addr, shift, val;
  	u8 bucket;
  
 +	guard(mutex)(&pc->lock);
 +
-+	if (gpio >= 0) {
-+		u32 mode_reg = gpio < 16 ? AIROHA_PWM_REG_GPIO_FLASH_MODE_CFG :
-+					   AIROHA_PWM_REG_GPIO_FLASH_MODE_CFG_EXT;
-+		u32 mode_bit = gpio < 16 ? BIT(gpio) :
-+			       (gpio <= 31 ? BIT(gpio - 16) : BIT(16 + (gpio - 36)));
-+
-+		ret = regmap_read(pc->regmap, mode_reg, &val);
-+		if (ret)
-+			return ret;
-+		if (!(val & mode_bit)) {
-+			state->enabled = false;
-+			return 0;
-+		}
-+	}
-+
- 	airoha_pwm_get_flash_map_addr_and_shift(hwpwm, &addr, &shift);
- 
- 	ret = regmap_read(pc->regmap, addr, &val);
-@@ -573,6 +815,342 @@
+ 	ret = airoha_pwm_flash_enabled(pc, hwpwm);
+ 	if (ret < 0)
+ 		return ret;
+@@ -622,6 +848,342 @@
  	.get_state = airoha_pwm_get_state,
  };
  
@@ -5963,12 +5946,13 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
 +
  static int airoha_pwm_probe(struct platform_device *pdev)
  {
- 	struct device *dev = &pdev->dev;
-@@ -586,15 +1164,30 @@
+ 	const struct airoha_pwm_soc_data *soc;
+@@ -647,16 +1209,31 @@
  
  	chip->ops = &airoha_pwm_ops;
  	pc = pwmchip_get_drvdata(chip);
 +	pc->dev = dev;
+ 	pc->soc = soc;
 +	mutex_init(&pc->lock);
 +	memset(pc->slot_owner, AIROHA_PWM_SLOT_FREE, sizeof(pc->slot_owner));
  
@@ -5995,15 +5979,14 @@ diff --git a/drivers/pwm/pwm-airoha.c b/drivers/pwm/pwm-airoha.c
  	return 0;
  }
  
-@@ -609,6 +1202,7 @@
+@@ -696,6 +1273,7 @@
  		.name = "pwm-airoha",
  		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
  		.of_match_table = airoha_pwm_of_match,
 +		.dev_groups = airoha_pwm_groups,
  	},
  	.probe = airoha_pwm_probe,
- };
-diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+ 	.id_table = airoha_pwm_id_table,
 --- a/drivers/soc/mediatek/Kconfig
 +++ b/drivers/soc/mediatek/Kconfig
 @@ -90,3 +90,29 @@
