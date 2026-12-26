@@ -1,0 +1,48 @@
+diff --git a/shadow-tls/Makefile b/shadow-tls/Makefile
+index 9137271..bd6ec4d 100644
+--- a/shadow-tls/Makefile
++++ b/shadow-tls/Makefile
+@@ -28,6 +28,11 @@ endif
+ include $(INCLUDE_DIR)/package.mk
+ include $(RUST_MK_DIR)/rust-package.mk
+ 
++# The buildroot rust-package.mk forces cargo --offline, which assumes a
++# vendor tarball this package does not ship; resolve against crates.io
++# honouring Cargo.lock instead (mirrors packages net/shadow-tls).
++CARGO_PKG_ARGS:=--locked
++
+ define Package/shadow-tls
+   SECTION:=net
+   CATEGORY:=Network
+diff --git a/shadowsocks-rust/Makefile b/shadowsocks-rust/Makefile
+index a6dcff6..75ecff4 100644
+--- a/shadowsocks-rust/Makefile
++++ b/shadowsocks-rust/Makefile
+@@ -31,6 +31,11 @@ endif
+ include $(INCLUDE_DIR)/package.mk
+ include $(RUST_MK_DIR)/rust-package.mk
+ 
++# The buildroot rust-package.mk forces cargo --offline, which assumes a
++# vendor tarball this package does not ship; resolve against crates.io
++# honouring Cargo.lock instead (mirrors packages net/shadow-tls).
++CARGO_PKG_ARGS:=--locked
++
+ define Package/shadowsocks-rust/Default
+   define Package/shadowsocks-rust-$(1)
+     SECTION:=net
+diff --git a/tuic-client/Makefile b/tuic-client/Makefile
+index 04a1db2..d88835f 100644
+--- a/tuic-client/Makefile
++++ b/tuic-client/Makefile
+@@ -30,6 +30,11 @@ endif
+ include $(INCLUDE_DIR)/package.mk
+ include $(RUST_MK_DIR)/rust-package.mk
+ 
++# The buildroot rust-package.mk forces cargo --offline, which assumes a
++# vendor tarball this package does not ship; resolve against crates.io
++# honouring Cargo.lock instead (mirrors packages net/shadow-tls).
++CARGO_PKG_ARGS:=--locked
++
+ TAR_OPTIONS += --strip-components 1
+ TAR_CMD=$(HOST_TAR) -C $(1) $(TAR_OPTIONS)
+ 
