@@ -119,8 +119,14 @@
 			     <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>,
 			     <GIC_SPI 122 IRQ_TYPE_LEVEL_HIGH>,
 			     <GIC_SPI 123 IRQ_TYPE_LEVEL_HIGH>;
-		memory-region = <&npu_binary>;
-		memory-region-names = "binary";
+		memory-region = <&npu_binary>, <&npu_dma>;
+		memory-region-names = "binary", "dma";
+		/* mt76's npu path (mt76_npu_init -> airoha_npu_wlan_init_reserved_memory)
+		 * and the compat backend both DMA through this device, so it needs the
+		 * same binary+dma pair the mainline npu node carries; with only
+		 * "binary" the compat probe logs "wfo compat: no dma reserved pool: -19"
+		 * and mt76 silently stays on the host path.
+		 */
 		status = "okay";
 	};
 };
