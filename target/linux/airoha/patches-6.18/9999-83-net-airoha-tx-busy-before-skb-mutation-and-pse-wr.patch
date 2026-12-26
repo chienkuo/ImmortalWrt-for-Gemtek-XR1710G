@@ -1,0 +1,185 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] net: airoha: TX ring capacity check before skb mutation, clean PSE read selector
+
+Ported from crysister/airoha-758x-immortalwrt dd4b36f11a0a (999-zzp),
+restructured for our airoha_dev_xmit_common() (PON/ctrl paths): the ring
+capacity + flushing checks now run under q->lock before any skb
+mutation (DSA tag pull, TSO checksum rewrite, PON padding) so
+NETDEV_TX_BUSY returns the untouched frame to the qdisc;
+airoha_get_dsa_tag() becomes int-returning with a pskb_may_pull()
+guard; airoha_fe_get_pse_queue_rsv_pages() issues a clean register write
+so stale WR_EN/OQRSV_SEL bits cannot corrupt reservation reads.
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -413,10 +413,10 @@
+ static u32 airoha_fe_get_pse_queue_rsv_pages(struct airoha_eth *eth,
+ 					     u32 port, u32 queue)
+ {
+-	airoha_fe_rmw(eth, REG_FE_PSE_QUEUE_CFG_WR,
+-		      PSE_CFG_PORT_ID_MASK | PSE_CFG_QUEUE_ID_MASK,
+-		      FIELD_PREP(PSE_CFG_PORT_ID_MASK, port) |
+-		      FIELD_PREP(PSE_CFG_QUEUE_ID_MASK, queue));
++	/* Issue a fresh read selector so prior WR_EN/OQRSV_SEL bits stay clear. */
++	airoha_fe_wr(eth, REG_FE_PSE_QUEUE_CFG_WR,
++		     FIELD_PREP(PSE_CFG_PORT_ID_MASK, port) |
++		     FIELD_PREP(PSE_CFG_QUEUE_ID_MASK, queue));
+ 
+ 	return airoha_fe_get(eth, REG_FE_PSE_QUEUE_CFG_VAL,
+ 			     PSE_CFG_OQ_RSV_MASK);
+@@ -3465,7 +3465,7 @@
+ 	return queue < netdev->num_tx_queues ? queue : 0;
+ }
+ 
+-static u32 airoha_get_dsa_tag(struct sk_buff *skb, struct net_device *dev)
++static int airoha_get_dsa_tag(struct sk_buff *skb, struct net_device *dev)
+ {
+ #if IS_ENABLED(CONFIG_NET_DSA)
+ 	struct ethhdr *ehdr;
+@@ -3478,8 +3478,11 @@
+ 	if (dev->dsa_ptr->tag_ops->proto != DSA_TAG_PROTO_MTK)
+ 		return 0;
+ 
++	if (!pskb_may_pull(skb, ETH_HLEN + MTK_HDR_LEN))
++		return -EINVAL;
++
+ 	if (skb_cow_head(skb, 0))
+-		return 0;
++		return -ENOMEM;
+ 
+ 	ehdr = (struct ethhdr *)skb->data;
+ 	tag = be16_to_cpu(ehdr->h_proto);
+@@ -3624,7 +3627,7 @@
+ 	struct airoha_gdm_dev *dev,
+ 	const struct airoha_pon_ctrl_tx_info *ctrl)
+ {
+-	u32 nr_frags, pon_tag, tag, msg0, msg1, len;
++	u32 nr_frags, pon_tag, msg0, msg1, len;
+ 	struct airoha_queue_entry *e;
+ 	struct airoha_qdma *qdma;
+ 	struct netdev_queue *txq;
+@@ -3632,7 +3635,7 @@
+ 	LIST_HEAD(tx_list);
+ 	dma_addr_t addr;
+ 	struct device *dma_dev;
+-	int i = 0, qid;
++	int i = 0, qid, tag;
+ 	u16 index;
+ 	u8 fport, nboq;
+ 	bool pon_data = !ctrl && test_bit(AIROHA_DEV_F_PON, &dev->flags);
+@@ -3641,6 +3644,45 @@
+ 	qdma = rcu_dereference(dev->qdma);
+ 	qid = airoha_qdma_get_txq(qdma, skb_get_queue_mapping(skb));
+ 
++	q = &qdma->q_tx[qid];
++	if (WARN_ON_ONCE(!q->ndesc))
++		goto error;
++
++	spin_lock_bh(&q->lock);
++	dma_dev = ctrl ? dev->eth->dev : owner_netdev->dev.parent;
++
++	if (q->flushing)
++		goto error_unlock;
++
++	/* Check TX ring capacity before mutating the skb (DSA tag pull, TSO
++	 * checksum rewrite, PON padding) so a NETDEV_TX_BUSY return always
++	 * hands the original, untouched frame back to the qdisc.
++	 */
++	/* skb->dev identifies the pon, omci, or oam netdev owning the BQL queue. */
++	skb->dev = owner_netdev;
++	txq = skb_get_tx_queue(owner_netdev, skb);
++	nr_frags = 1 + skb_shinfo(skb)->nr_frags;
++
++	if (q->queued + nr_frags >= q->ndesc) {
++		/* Flush any deferred xmit_more doorbell before returning busy. */
++		if (q->pending_doorbell) {
++			airoha_qdma_rmw(qdma, REG_TX_CPU_IDX(qid),
++					TX_RING_CPU_IDX_MASK,
++					FIELD_PREP(TX_RING_CPU_IDX_MASK,
++						   q->pending_cpu_idx));
++			q->pending_doorbell = false;
++		}
++		/* not enough space in the queue */
++		if (pon_data)
++			atomic64_inc(&dev->pon_stats.tx_busy);
++		netif_tx_stop_queue(txq);
++		q->txq_stopped = true;
++		spin_unlock_bh(&q->lock);
++		rcu_read_unlock();
++
++		return NETDEV_TX_BUSY;
++	}
++
+ 	pon_tag = READ_ONCE(dev->pon_qdma_tag);
+ 	if (ctrl) {
+ 		/* Control frames use dedicated OAM and OMCC descriptor mappings. */
+@@ -3684,6 +3726,9 @@
+ 		nboq = channel;
+ 	} else {
+ 		tag = airoha_get_dsa_tag(skb, owner_netdev);
++		if (unlikely(tag < 0))
++			goto error_unlock;
++
+ 		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
+ 				  qid / AIROHA_NUM_QOS_QUEUES) |
+ 		       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
+@@ -3703,10 +3748,10 @@
+ 	    skb_transport_offset(skb) + sizeof(struct tcphdr) <=
+ 		skb_headlen(skb) &&
+ 	    skb_transport_offset(skb) + tcp_hdrlen(skb) <= skb_headlen(skb)) {
+-		__be16 csum;
++	__be16 csum;
+ 
+ 		if (skb_cow_head(skb, 0))
+-			goto error;
++			goto error_unlock;
+ 
+ 		csum = cpu_to_be16(skb_shinfo(skb)->gso_size);
+ 		tcp_hdr(skb)->check = (__force __sum16)csum;
+@@ -3731,46 +3776,12 @@
+ 		if (skb_put_padto(skb, ETH_ZLEN)) {
+ 			atomic64_inc(&dev->pon_stats.tx_dropped);
+ 			owner_netdev->stats.tx_dropped++;
++			spin_unlock_bh(&q->lock);
+ 			rcu_read_unlock();
+ 			return NETDEV_TX_OK;
+ 		}
+ 	}
+ 
+-	q = &qdma->q_tx[qid];
+-	if (WARN_ON_ONCE(!q->ndesc))
+-		goto error;
+-
+-	spin_lock_bh(&q->lock);
+-	dma_dev = ctrl ? dev->eth->dev : owner_netdev->dev.parent;
+-
+-	if (q->flushing)
+-		goto error_unlock;
+-
+-	/* skb->dev identifies the pon, omci, or oam netdev owning the BQL queue. */
+-	skb->dev = owner_netdev;
+-	txq = skb_get_tx_queue(owner_netdev, skb);
+-	nr_frags = 1 + skb_shinfo(skb)->nr_frags;
+-
+-	if (q->queued + nr_frags >= q->ndesc) {
+-		/* Flush any deferred xmit_more doorbell before returning busy. */
+-		if (q->pending_doorbell) {
+-			airoha_qdma_rmw(qdma, REG_TX_CPU_IDX(qid),
+-					TX_RING_CPU_IDX_MASK,
+-					FIELD_PREP(TX_RING_CPU_IDX_MASK,
+-						   q->pending_cpu_idx));
+-			q->pending_doorbell = false;
+-		}
+-		/* not enough space in the queue */
+-		if (pon_data)
+-			atomic64_inc(&dev->pon_stats.tx_busy);
+-		netif_tx_stop_queue(txq);
+-		q->txq_stopped = true;
+-		spin_unlock_bh(&q->lock);
+-		rcu_read_unlock();
+-
+-		return NETDEV_TX_BUSY;
+-	}
+-
+ 	e = list_first_entry(&q->tx_list, struct airoha_queue_entry, list);
+ 	len = skb_headlen(skb);
+ 	addr = dma_map_single(dma_dev, skb->data, len, DMA_TO_DEVICE);

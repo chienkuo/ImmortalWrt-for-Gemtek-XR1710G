@@ -1,0 +1,49 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] net: airoha: propagate FLOW_ACTION_PRIORITY into PPE AIROHA_FOE_QID
+
+Ported from crysister/airoha-758x-immortalwrt dd4b36f11a0a (999-zzq),
+limited to the FLOW_ACTION_PRIORITY half: our tree has no
+airoha_ppe_apply_acnt_target()/ACNT-target DPI infrastructure, so the
+AIROHA_ACNT_TGT_HAS_QID plumbing from that patch is intentionally
+dropped.  Hardware-offloaded IPv4 HNAPT and IPv6 5T flows now enter the
+QDMA queue selected by the classifier instead of collapsing onto 0.
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2866,6 +2866,8 @@
+ 	struct flow_action_entry *act;
+ 	struct flow_match_meta meta;
+ 	u8 dsfield = 0, l4proto = 0, smac_id = AIROHA_PPE_SMAC_KEEP;
++	u8 flow_prio = 0;
++	bool has_flow_prio = false;
+ 	struct airoha_foe_entry hwe;
+ 	int err, i, offload_type, ingress_ifindex;
+ 	u32 egress_dev_idx = 0;
+@@ -2961,6 +2963,9 @@
+ 			odev = act->dev;
+ 			break;
+ 		case FLOW_ACTION_PRIORITY:
++			flow_prio = act->priority % AIROHA_NUM_QOS_QUEUES;
++			has_flow_prio = true;
++			break;
+ 		case FLOW_ACTION_CSUM:
+ 			break;
+ 		case FLOW_ACTION_VLAN_PUSH:
+@@ -3050,6 +3055,18 @@
+ 	if (airoha_ppe_flow_is_bridged(ingress_ifindex, odev))
+ 		hwe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
+ 
++	/* Route classified flows into their QDMA hardware queue instead of
++	 * letting the PPE collapse everything onto queue 0.
++	 */
++	if (has_flow_prio) {
++		if (offload_type == PPE_PKT_TYPE_IPV4_HNAPT)
++			hwe.ipv4.data = (hwe.ipv4.data & ~AIROHA_FOE_QID) |
++					FIELD_PREP(AIROHA_FOE_QID, flow_prio);
++		else if (offload_type == PPE_PKT_TYPE_IPV6_ROUTE_5T)
++			hwe.ipv6.data = (hwe.ipv6.data & ~AIROHA_FOE_QID) |
++					FIELD_PREP(AIROHA_FOE_QID, flow_prio);
++	}
++
+ 	if (odev) {
+ 		struct net *net = dev_net(odev);
+ 		struct net_device *br_slave = NULL;
