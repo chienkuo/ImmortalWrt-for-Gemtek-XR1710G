@@ -1,0 +1,80 @@
+From: jiankuo-chien <chienkuo824@gmail.com>
+Subject: [PATCH] helloworld: depend on libstd-rust like buildroot rust packages do
+
+The buildroot rust-package.mk links cargo-built packages against the
+shared libstd-<hash>.so shipped by package/libs/libstd-rust
+(RUST_PKG_DEPENDS).  The five helloworld rust packages still declared
+bare RUST_ARCH_DEPENDS (or hand-rolled arch tuples), so ipkg's
+dependency scan aborted:
+
+  Package shadowsocks-rust-sslocal is missing dependencies for the
+  following libraries: libstd-530d827f....so
+
+Adopt $(RUST_PKG_DEPENDS) everywhere, matching how net/shadow-tls and
+utils/ripgrep in immortalwrt/packages declare the same runtime dep.
+
+diff --git a/dns2socks-rust/Makefile b/dns2socks-rust/Makefile
+index 3ca9176..60c8e0f 100644
+--- a/dns2socks-rust/Makefile
++++ b/dns2socks-rust/Makefile
+@@ -38,7 +38,7 @@ define Package/dns2socks-rust
+     SUBMENU:=IP Addresses and Names
+     TITLE:=DNS forwards to SOCKS5 server
+     URL:=https://github.com/tun2proxy/dns2socks.git
+-    DEPENDS:=$$(RUST_ARCH_DEPENDS)
++    DEPENDS:=$$(RUST_PKG_DEPENDS)
+ endef
+ 
+ define Package/dns2socks-rust/description
+diff --git a/ipt2socks-rs/Makefile b/ipt2socks-rs/Makefile
+index d722ba9..a9d778a 100644
+--- a/ipt2socks-rs/Makefile
++++ b/ipt2socks-rs/Makefile
+@@ -30,7 +30,7 @@ define Package/ipt2socks-rs
+   SUBMENU:=Web Servers/Proxies
+   TITLE:=Convert iptables/nftables to SOCKS5
+   URL:=https://github.com/fokx/ipt2socks-rs.git
+-  DEPENDS:=$$(RUST_ARCH_DEPENDS)
++  DEPENDS:=$$(RUST_PKG_DEPENDS)
+ endef
+ 
+ define Package/ipt2socks-rs/description
+diff --git a/shadow-tls/Makefile b/shadow-tls/Makefile
+index bd6ec4d..b3ce357 100644
+--- a/shadow-tls/Makefile
++++ b/shadow-tls/Makefile
+@@ -39,7 +39,7 @@ define Package/shadow-tls
+   SUBMENU:=Web Servers/Proxies
+   TITLE:=A proxy to expose real tls handshake to the firewall
+   URL:=https://github.com/ihciah/shadow-tls
+-  DEPENDS:=@(aarch64||arm||x86_64)
++  DEPENDS:=$(RUST_PKG_DEPENDS)
+ endef
+ 
+ define Package/shadow-tls/description
+diff --git a/shadowsocks-rust/Makefile b/shadowsocks-rust/Makefile
+index a6dcff6..2933351 100644
+--- a/shadowsocks-rust/Makefile
++++ b/shadowsocks-rust/Makefile
+@@ -38,7 +43,7 @@ define Package/shadowsocks-rust/Default
+     SUBMENU:=Web Servers/Proxies
+     TITLE:=shadowsocks-rust $(1)
+     URL:=https://github.com/shadowsocks/shadowsocks-rust
+-    DEPENDS:=@USE_MUSL $$(RUST_ARCH_DEPENDS) @!(TARGET_x86_geode||TARGET_x86_legacy)
++    DEPENDS:=@USE_MUSL $$(RUST_PKG_DEPENDS) @!(TARGET_x86_geode||TARGET_x86_legacy)
+   endef
+ 
+   define Package/shadowsocks-rust-$(1)/install
+diff --git a/tuic-client/Makefile b/tuic-client/Makefile
+index 04a1db2..7fa61e8 100644
+--- a/tuic-client/Makefile
++++ b/tuic-client/Makefile
+@@ -39,7 +44,7 @@ define Package/tuic-client
+   SUBMENU:=Web Servers/Proxies
+   TITLE:=TUIC proxy protocol client
+   URL:=https://github.com/Itsusinn/tuic
+-  DEPENDS:=@(aarch64||arm||x86_64||i686||riscv64||loongarch64)
++  DEPENDS:=$$(RUST_PKG_DEPENDS)
+ endef
+ 
+ define Package/tuic-client/description
