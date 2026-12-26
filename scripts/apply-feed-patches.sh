@@ -12,7 +12,12 @@
 # `git -C feeds/<feed> apply`.
 #
 # Idempotent: a patch that is already applied is reported and skipped, so this
-# is safe to run on top of a warm feed checkout. Run it after
+# is safe to run on top of a warm feed checkout.  The already-applied probe
+# runs FIRST on purpose: append-only patches (e.g. dawn's 6 GHz UCI block)
+# also pass the forward --check once applied -- appending another copy is
+# always valid -- so testing forward first re-appended them on every tmpinfo
+# run (dawn.config shipped ~20 copies of the block).  Reverse-check first
+# makes the loop a true no-op on applied patches.  Run it after
 # `./scripts/feeds update -a` / `install -a`; include/feed-patches.mk hooks it
 # into every make invocation, so a normal build does this automatically.
 #
@@ -62,13 +67,13 @@ while IFS= read -r -d '' patch_file; do
 		continue
 	fi
 
-	if git -C "$feed_dir" apply --check < "$patch_file" 2>/dev/null; then
+	if git -C "$feed_dir" apply --reverse --check < "$patch_file" 2>/dev/null; then
+		echo "Feed patch already applied: $patch_file"
+		skipped=$((skipped + 1))
+	elif git -C "$feed_dir" apply --check < "$patch_file" 2>/dev/null; then
 		echo "Applying feed patch: $patch_file"
 		git -C "$feed_dir" apply < "$patch_file"
 		applied=$((applied + 1))
-	elif git -C "$feed_dir" apply --reverse --check < "$patch_file" 2>/dev/null; then
-		echo "Feed patch already applied: $patch_file"
-		skipped=$((skipped + 1))
 	else
 		echo "Feed patch does not apply cleanly: $patch_file" >&2
 		echo "The feed moved on; rebase the patch before building." >&2
