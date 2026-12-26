@@ -28,6 +28,25 @@ airoha_require_ubi_layout()
 	}
 }
 
+# Vendor layout has no fip volume: the boot chain lives in the read-only
+# vendor/chainloader MTD partitions instead.  Only the UBI attach and the
+# factory volume can be validated from Linux before a fit upgrade.
+airoha_require_vendor_layout()
+{
+	local ubidev
+
+	ubidev="$(nand_find_ubi ubi)"
+	[ -n "$ubidev" ] || {
+		echo "UBI is not initialized; repair the layout from the chainloader recovery."
+		return 1
+	}
+	nand_find_volume "$ubidev" factory >/dev/null || {
+		echo "The factory volume is missing; repair the layout from the chainloader recovery."
+		return 1
+	}
+	return 0
+}
+
 nokia_initial_setup()
 {
 	[ "$(rootfs_type)" = "tmpfs" ] || return 0
@@ -73,10 +92,13 @@ platform_do_upgrade() {
 	case "$board" in
 		gemtek,xg2010g-ubi|\
 		gemtek,xg2010g-2g-ubi|\
-		gemtek,xg2010g-2g|\
-		gemtek,xr1710g-ubi)
+		gemtek,xg2010g-2g)
 			gemtek_ubi_layout_check "$board" &&
 				airoha_require_ubi_layout factory && fit_do_upgrade "$1"
+			;;
+		gemtek,xr1710g-ubi)
+			gemtek_ubi_layout_check "$board" &&
+				airoha_require_vendor_layout && fit_do_upgrade "$1"
 			;;
 		gemtek,w1700k-ubi|\
 		gemtek,xg2010g|\
