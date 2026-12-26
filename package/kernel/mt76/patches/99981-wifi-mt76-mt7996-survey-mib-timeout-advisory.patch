@@ -1,0 +1,48 @@
+From: Jian-Guo Zhang <chienkuo@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: treat survey MIB timeout as advisory
+
+On the Gemtek XR1710G with the clean-room Airoha NPU WFO bridge enabled,
+the chip WM stops answering GET_MIB_INFO exactly ~43 s after each
+(re)initialisation while every other mcu path stays healthy and all NPU
+side counters (mailbox timeouts, pools, WFO3 telemetry) stay clean.
+The 2 s survey timeout then queues a full chip reset; the reset often
+fails outright ("Firmware is not ready for download") and mac80211
+warns "Hardware became unavailable during restart", so one advisory
+airtime sample escalates into a restart storm.
+
+Survey airtime counters are advisory statistics (they only feed
+cfg80211 survey dumps).  Extend the MIB timeout to 10 s and stop using
+it as a chip-liveness signal: on timeout log it rate-limited and return
+the error without queueing a reset.  Every other command keeps its
+existing behaviour.
+
+---
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -516,6 +516,13 @@ mt7996_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 	u32 status;
+ 
+ 	if (!skb) {
++		if (mcu_cmd == MCU_UNI_CMD_GET_MIB_INFO) {
++			dev_warn_ratelimited(mdev->dev,
++					     "survey MIB timeout (seq %d), ignoring\n",
++					     seq);
++			return -ETIMEDOUT;
++		}
++
+ 		dev_err(mdev->dev, "Message %08x (seq %d) timeout\n",
+ 			cmd, seq);
+ 
+@@ -575,9 +582,11 @@ mt7996_mcu_set_timeout(struct mt76_dev *mdev, int cmd)
+ 	switch (FIELD_GET(__MCU_CMD_FIELD_ID, cmd)) {
+ 	case MCU_UNI_CMD_THERMAL:
+ 	case MCU_UNI_CMD_TWT:
+-	case MCU_UNI_CMD_GET_MIB_INFO:
+ 		mdev->mcu.timeout = 2 * HZ;
+ 		return;
++	case MCU_UNI_CMD_GET_MIB_INFO:
++		mdev->mcu.timeout = 10 * HZ;
++		return;
+ 	case MCU_UNI_CMD_EFUSE_CTRL:
+ 	case MCU_UNI_CMD_EXT_EEPROM_CTRL:
+ 		mdev->mcu.timeout = 30 * HZ;
