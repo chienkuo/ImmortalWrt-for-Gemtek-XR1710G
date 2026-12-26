@@ -1,7 +1,7 @@
-From 2a1919c089b0bb1c7da2c652b91256fe4c1fba9f Mon Sep 17 00:00:00 2001
+From f3aba4dd880e0d4ad1b51dd7a0885ded77996c68 Mon Sep 17 00:00:00 2001
 From: LGA1150 <9155358+LGA1150@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 12:24:35 +0800
-Subject: [PATCH] tls: Drain pending transmit records before rekeying
+Subject: [PATCH 07/11] tls: Drain pending transmit records before rekeying
 
 MSG_MORE can leave full records being encrypted asynchronously and a
 partial record open. TLS_TX currently replaces the shared AEAD key
@@ -38,10 +38,10 @@ can retry after that record is flushed.
  2 files changed, 28 insertions(+)
 
 diff --git a/net/tls/tls_main.c b/net/tls/tls_main.c
-index bd8314da214f..dbbde17b8483 100644
+index 0e84c23..24b3fc2 100644
 --- a/net/tls/tls_main.c
 +++ b/net/tls/tls_main.c
-@@ -823,15 +823,24 @@ static int do_tls_setsockopt_no_pad(struct sock *sk, sockptr_t optval,
+@@ -822,15 +822,24 @@ static int do_tls_setsockopt_no_pad(struct sock *sk, sockptr_t optval,
  static int do_tls_setsockopt(struct sock *sk, int optname, sockptr_t optval,
  			     unsigned int optlen)
  {
@@ -67,10 +67,10 @@ index bd8314da214f..dbbde17b8483 100644
  	case TLS_TX_ZEROCOPY_RO:
  		lock_sock(sk);
 diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
-index c1b7ebe454b6..ffdc6486837a 100644
+index 9bdfffc..2ae3381 100644
 --- a/net/tls/tls_sw.c
 +++ b/net/tls/tls_sw.c
-@@ -3226,6 +3226,25 @@ int tls_set_sw_offload(struct sock *sk, int tx,
+@@ -3247,6 +3247,25 @@ int tls_set_sw_offload(struct sock *sk, int tx,
  		crypto_info = &ctx->crypto_send.info;
  		cctx = &ctx->tx;
  		aead = &sw_ctx_tx->aead_send;
@@ -96,3 +96,6 @@ index c1b7ebe454b6..ffdc6486837a 100644
  	} else {
  		sw_ctx_rx = ctx->priv_ctx_rx;
  		crypto_info = &ctx->crypto_recv.info;
+-- 
+2.43.0
+

@@ -1,5 +1,7 @@
+From 77b1e97b4b9e59d71c3df6e0a43da2a048549fbd Mon Sep 17 00:00:00 2001
 From: LGA1150 <9155358+LGA1150@users.noreply.github.com>
-Subject: [PATCH] tls: add an aligned out-of-place RX experiment
+Date: Sat, 26 Dec 2026 07:53:54 +0000
+Subject: [PATCH 11/11] tls: add an aligned out-of-place RX experiment
 
 Keep the cloned, potentially fragmented ciphertext as the AEAD input,
 while aligning the private plaintext payload to the DMA cache alignment.
@@ -8,11 +10,15 @@ the private ciphertext copy. It allows DMA-backed AEADs to write directly
 to the plaintext pages if they can handle fragmented input separately.
 
 Default behavior and direct-to-userspace receive are unchanged.
-
 ---
+ net/tls/tls_sw.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
+index 6a6cb42..ffd2d49 100644
 --- a/net/tls/tls_sw.c
 +++ b/net/tls/tls_sw.c
-@@ -56,6 +56,10 @@
+@@ -56,6 +56,10 @@ static bool rx_inplace = true;
  module_param(rx_inplace, bool, 0644);
  MODULE_PARM_DESC(rx_inplace, "Decrypt buffered async RX records in private aligned buffers");
  
@@ -23,7 +29,7 @@ Default behavior and direct-to-userspace receive are unchanged.
  struct tls_rx_record {
  	struct list_head list;
  	struct sk_buff *skb;
-@@ -1694,7 +1698,7 @@
+@@ -1712,7 +1716,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  		/* Align the payload, leaving the record header immediately before
  		 * it. Subsequent fragments start at page boundaries.
  		 */
@@ -32,3 +38,6 @@ Default behavior and direct-to-userspace receive are unchanged.
  			headroom = ALIGN(prot->prepend_size,
  					 dma_get_cache_alignment()) - prot->prepend_size;
  
+-- 
+2.43.0
+

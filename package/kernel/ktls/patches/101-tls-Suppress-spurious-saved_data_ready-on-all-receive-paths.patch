@@ -1,7 +1,8 @@
-From c6c754edc034c2109d3c57583946db912a4deb0f Mon Sep 17 00:00:00 2001
+From eec8f61ac91a783c0b7f9d8931da6c5971013138 Mon Sep 17 00:00:00 2001
 From: Chuck Lever <chuck.lever@oracle.com>
 Date: Thu, 4 Jun 2026 13:48:28 -0400
-Subject: [PATCH] tls: Suppress spurious saved_data_ready on all receive paths
+Subject: [PATCH 03/11] tls: Suppress spurious saved_data_ready on all receive
+ paths
 
 Each record release via tls_strp_msg_done() triggered
 tls_strp_check_rcv(), which called tls_rx_msg_ready() and
@@ -48,7 +49,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  5 files changed, 44 insertions(+), 18 deletions(-)
 
 diff --git a/include/net/tls.h b/include/net/tls.h
-index c7bcdb3afad7..7b80c37ef0a7 100644
+index b07765a..dbf5b55 100644
 --- a/include/net/tls.h
 +++ b/include/net/tls.h
 @@ -109,11 +109,16 @@ struct tls_sw_context_tx {
@@ -69,7 +70,7 @@ index c7bcdb3afad7..7b80c37ef0a7 100644
  
  	struct strp_msg stm;
 diff --git a/net/tls/tls.h b/net/tls/tls.h
-index cb0091e03f41..60a37bdaaa25 100644
+index cb0091e..60a37bd 100644
 --- a/net/tls/tls.h
 +++ b/net/tls/tls.h
 @@ -193,12 +193,11 @@ void tls_strp_stop(struct tls_strparser *strp);
@@ -88,10 +89,10 @@ index cb0091e03f41..60a37bdaaa25 100644
  bool tls_strp_msg_load(struct tls_strparser *strp, bool force_refresh);
  int tls_strp_msg_cow(struct tls_sw_context_rx *ctx);
 diff --git a/net/tls/tls_main.c b/net/tls/tls_main.c
-index ab30f5de2c65..9a0dc22157e3 100644
+index 7799eca..bc2e85f 100644
 --- a/net/tls/tls_main.c
 +++ b/net/tls/tls_main.c
-@@ -755,7 +755,7 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
+@@ -754,7 +754,7 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
  	} else {
  		struct tls_sw_context_rx *rx_ctx = tls_sw_ctx_rx(ctx);
  
@@ -101,7 +102,7 @@ index ab30f5de2c65..9a0dc22157e3 100644
  	return 0;
  
 diff --git a/net/tls/tls_strp.c b/net/tls/tls_strp.c
-index 12b0894a5815..6cc222008d95 100644
+index 12b0894..6cc2220 100644
 --- a/net/tls/tls_strp.c
 +++ b/net/tls/tls_strp.c
 @@ -368,7 +368,6 @@ static int tls_strp_copyin(read_descriptor_t *desc, struct sk_buff *in_skb,
@@ -183,10 +184,10 @@ index 12b0894a5815..6cc222008d95 100644
  {
  	strp->stopped = 1;
 diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
-index ad6c0d61d547..34f026ea0b2b 100644
+index 2e4ba3b..1c02ed3 100644
 --- a/net/tls/tls_sw.c
 +++ b/net/tls/tls_sw.c
-@@ -1421,7 +1421,10 @@ tls_rx_rec_wait(struct sock *sk, struct sk_psock *psock, bool nonblock,
+@@ -1439,7 +1439,10 @@ tls_rx_rec_wait(struct sock *sk, struct sk_psock *psock, bool nonblock,
  		if (sk_flush_backlog(sk))
  			released = true;
  		if (!skb_queue_empty(&sk->sk_receive_queue)) {
@@ -198,7 +199,7 @@ index ad6c0d61d547..34f026ea0b2b 100644
  			if (tls_strp_msg_ready(ctx))
  				break;
  		}
-@@ -1914,9 +1917,13 @@ static int tls_record_content_type(struct msghdr *msg, struct tls_msg *tlm,
+@@ -1947,9 +1950,13 @@ static int tls_record_content_type(struct msghdr *msg, struct tls_msg *tlm,
  	return 1;
  }
  
@@ -213,7 +214,7 @@ index ad6c0d61d547..34f026ea0b2b 100644
  }
  
  /* This function traverses the rx_list in tls receive context to copies the
-@@ -2071,6 +2078,12 @@ static int tls_rx_reader_lock(struct sock *sk, struct tls_sw_context_rx *ctx,
+@@ -2105,6 +2112,12 @@ static int tls_rx_reader_lock(struct sock *sk, struct tls_sw_context_rx *ctx,
  
  static void tls_rx_reader_release(struct sock *sk, struct tls_sw_context_rx *ctx)
  {
@@ -226,7 +227,7 @@ index ad6c0d61d547..34f026ea0b2b 100644
  	if (unlikely(ctx->reader_contended)) {
  		if (wq_has_sleeper(&ctx->wq))
  			wake_up(&ctx->wq);
-@@ -2572,10 +2585,18 @@ int tls_rx_msg_size(struct tls_strparser *strp, struct sk_buff *skb)
+@@ -2622,10 +2635,18 @@ read_failure:
  	return ret;
  }
  
@@ -246,3 +247,6 @@ index ad6c0d61d547..34f026ea0b2b 100644
  	ctx = container_of(strp, struct tls_sw_context_rx, strp);
  	ctx->saved_data_ready(strp->sk);
  }
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
-From ee7de40a610b4d177dcf7a5efd83b8e4f28394c4 Mon Sep 17 00:00:00 2001
+From 4d41ce4239c35dfa1089e68335119c06cb372c0b Mon Sep 17 00:00:00 2001
 From: LGA1150 <9155358+LGA1150@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 09:34:07 +0800
-Subject: [PATCH] tls: Pipeline TLS 1.3 software receive decryption
+Subject: [PATCH 05/11] tls: Pipeline TLS 1.3 software receive decryption
 
 TLS 1.3 currently waits for each receive decryption because its content
 type and padding are encrypted. Speculating across a KeyUpdate also
@@ -76,7 +76,7 @@ Backport validation on QEMU TCG:
  5 files changed, 262 insertions(+), 47 deletions(-)
 
 diff --git a/include/net/tls.h b/include/net/tls.h
-index dbf5b558e782..6833972f70a4 100644
+index dbf5b55..6833972 100644
 --- a/include/net/tls.h
 +++ b/include/net/tls.h
 @@ -131,6 +131,7 @@ struct tls_sw_context_rx {
@@ -88,7 +88,7 @@ index dbf5b558e782..6833972f70a4 100644
  
  	u8 reader_present;
 diff --git a/net/tls/tls.h b/net/tls/tls.h
-index 60a37bdaaa25..458b6ce34299 100644
+index 60a37bd..458b6ce 100644
 --- a/net/tls/tls.h
 +++ b/net/tls/tls.h
 @@ -222,6 +222,11 @@ static inline bool tls_strp_msg_ready(struct tls_sw_context_rx *ctx)
@@ -104,20 +104,20 @@ index 60a37bdaaa25..458b6ce34299 100644
  {
  	return ctx->strp.mixed_decrypted;
 diff --git a/net/tls/tls_main.c b/net/tls/tls_main.c
-index 9a0dc22157e3..bd8314da214f 100644
+index bc2e85f..0e84c23 100644
 --- a/net/tls/tls_main.c
 +++ b/net/tls/tls_main.c
 @@ -421,7 +421,7 @@ static __poll_t tls_sk_poll(struct file *file, struct socket *sock,
  	psock = sk_psock_get(sk);
  
- 	if ((skb_queue_empty_lockless(&ctx->rx_list) &&
--	     !tls_strp_msg_ready(ctx) &&
-+	     !tls_rx_msg_ready(ctx) &&
- 	     sk_psock_queue_empty(psock)) ||
- 	    READ_ONCE(ctx->key_update_pending))
+ 	if (skb_queue_empty_lockless(&ctx->rx_list) &&
+-	    ((!tls_strp_msg_ready(ctx) && sk_psock_queue_empty(psock)) ||
++	    ((!tls_rx_msg_ready(ctx) && sk_psock_queue_empty(psock)) ||
+ 	     READ_ONCE(ctx->key_update_pending)))
  		mask &= ~(EPOLLIN | EPOLLRDNORM);
+ 
 diff --git a/net/tls/tls_strp.c b/net/tls/tls_strp.c
-index 6cc222008d95..100a7693dc88 100644
+index 6cc2220..100a769 100644
 --- a/net/tls/tls_strp.c
 +++ b/net/tls/tls_strp.c
 @@ -86,15 +86,6 @@ struct sk_buff *tls_strp_msg_detach(struct tls_sw_context_rx *ctx)
@@ -137,7 +137,7 @@ index 6cc222008d95..100a7693dc88 100644
  		struct sk_buff *skb;
  
 diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
-index 86c813688809..5479db1728f6 100644
+index 7f72da8..ebb7fcb 100644
 --- a/net/tls/tls_sw.c
 +++ b/net/tls/tls_sw.c
 @@ -48,6 +48,19 @@
@@ -208,7 +208,7 @@ index 86c813688809..5479db1728f6 100644
  		struct tls_decrypt_async_error *error = dctx->async_error;
  		unsigned long flags;
  
-@@ -1429,6 +1457,8 @@ tls_rx_rec_wait(struct sock *sk, struct sk_psock *psock, bool nonblock,
+@@ -1447,6 +1475,8 @@ tls_rx_rec_wait(struct sock *sk, struct sk_psock *psock, bool nonblock,
  	/* a rekey is pending, let userspace deal with it */
  	if (unlikely(ctx->key_update_pending))
  		return -EKEYEXPIRED;
@@ -217,7 +217,7 @@ index 86c813688809..5479db1728f6 100644
  
  	timeo = sock_rcvtimeo(sk, nonblock);
  
-@@ -1602,7 +1632,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1620,7 +1650,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_ctx);
  	struct tls_prot_info *prot = &tls_ctx->prot_info;
  	int n_sgin, n_sgout, aead_size, err, pages = 0;
@@ -226,7 +226,7 @@ index 86c813688809..5479db1728f6 100644
  	const struct strp_msg *rxm = strp_msg(skb);
  	const struct tls_msg *tlm = tls_msg(skb);
  	struct aead_request *aead_req;
-@@ -1612,6 +1642,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1630,6 +1660,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  	int tail_pages = !!prot->tail_size;
  	struct tls_decrypt_ctx *dctx;
  	struct sk_buff *clear_skb;
@@ -234,7 +234,7 @@ index 86c813688809..5479db1728f6 100644
  	int iv_offset = 0;
  	u8 *mem;
  
-@@ -1658,6 +1689,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1676,6 +1707,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  	aead_req = (struct aead_request *)mem;
  	dctx = (struct tls_decrypt_ctx *)(mem + aead_size);
  	dctx->sk = sk;
@@ -242,7 +242,7 @@ index 86c813688809..5479db1728f6 100644
  	dctx->async_error = darg->async_error;
  	dctx->offset = darg->offset;
  	dctx->copy_bytes = darg->copy_bytes;
-@@ -1689,12 +1721,11 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1707,12 +1739,11 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  			goto exit_free;
  		memcpy(&dctx->iv[iv_offset], tls_ctx->rx.iv, prot->salt_size);
  	}
@@ -257,7 +257,7 @@ index 86c813688809..5479db1728f6 100644
  
  	/* Prepare sgin */
  	sg_init_table(sgin, n_sgin);
-@@ -1746,6 +1777,9 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1764,6 +1795,9 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  	clear_skb = NULL;
  
  	if (unlikely(darg->async)) {
@@ -267,7 +267,7 @@ index 86c813688809..5479db1728f6 100644
  		err = tls_strp_msg_hold(&ctx->strp, &ctx->async_hold);
  		if (err) {
  			err = tls_decrypt_async_wait(ctx);
-@@ -1893,6 +1927,158 @@ static int tls_check_pending_rekey(struct sock *sk, struct tls_context *ctx,
+@@ -1911,6 +1945,158 @@ static int tls_check_pending_rekey(struct sock *sk, struct tls_context *ctx,
  	return 0;
  }
  
@@ -426,7 +426,7 @@ index 86c813688809..5479db1728f6 100644
  static int tls_rx_one_record(struct sock *sk, struct msghdr *msg,
  			     struct tls_decrypt_arg *darg)
  {
-@@ -1902,11 +2088,20 @@ static int tls_rx_one_record(struct sock *sk, struct msghdr *msg,
+@@ -1920,11 +2106,20 @@ static int tls_rx_one_record(struct sock *sk, struct msghdr *msg,
  	struct strp_msg *rxm;
  	int err;
  
@@ -451,7 +451,7 @@ index 86c813688809..5479db1728f6 100644
  
  	rxm = strp_msg(darg->skb);
  	rxm->offset += prot->prepend_size;
-@@ -1917,16 +2112,25 @@ static int tls_rx_one_record(struct sock *sk, struct msghdr *msg,
+@@ -1935,16 +2130,25 @@ static int tls_rx_one_record(struct sock *sk, struct msghdr *msg,
  	 * a burst of them traps the reader in the kernel. Treat more than
  	 * 128 in a row, without the reader sleeping or returning to the
  	 * caller in between, as a protocol violation. Stop the strparser
@@ -481,7 +481,7 @@ index 86c813688809..5479db1728f6 100644
  }
  
  int decrypt_skb(struct sock *sk, struct scatterlist *sgout)
-@@ -1965,8 +2169,11 @@ static int tls_record_content_type(struct msghdr *msg, struct tls_msg *tlm,
+@@ -1983,8 +2187,11 @@ static int tls_record_content_type(struct msghdr *msg, struct tls_msg *tlm,
  /* The deferred announce is fired once on reader exit by
   * tls_rx_reader_release().
   */
@@ -494,7 +494,7 @@ index 86c813688809..5479db1728f6 100644
  	tls_strp_msg_consume(&ctx->strp);
  	tls_strp_check_rcv(&ctx->strp, false);
  }
-@@ -2124,11 +2331,22 @@ static int tls_rx_reader_lock(struct sock *sk, struct tls_sw_context_rx *ctx,
+@@ -2142,11 +2349,22 @@ static int tls_rx_reader_lock(struct sock *sk, struct tls_sw_context_rx *ctx,
  
  static void tls_rx_reader_release(struct sock *sk, struct tls_sw_context_rx *ctx)
  {
@@ -518,7 +518,7 @@ index 86c813688809..5479db1728f6 100644
  
  	if (unlikely(ctx->reader_contended)) {
  		if (wq_has_sleeper(&ctx->wq))
-@@ -2224,7 +2442,7 @@ int tls_sw_recvmsg(struct sock *sk,
+@@ -2242,7 +2460,7 @@ int tls_sw_recvmsg(struct sock *sk,
  	zc_capable = !bpf_strp_enabled && !is_kvec && !is_peek &&
  		ctx->zc_capable;
  	decrypted = 0;
@@ -527,7 +527,7 @@ index 86c813688809..5479db1728f6 100644
  		struct tls_decrypt_arg darg;
  		int to_decrypt, chunk;
  
-@@ -2244,9 +2462,10 @@ int tls_sw_recvmsg(struct sock *sk,
+@@ -2262,9 +2480,10 @@ int tls_sw_recvmsg(struct sock *sk,
  		}
  
  		memset(&darg.inargs, 0, sizeof(darg.inargs));
@@ -540,7 +540,7 @@ index 86c813688809..5479db1728f6 100644
  
  		to_decrypt = rxm->full_len - prot->overhead_size;
  
-@@ -2257,7 +2476,8 @@ int tls_sw_recvmsg(struct sock *sk,
+@@ -2275,7 +2494,8 @@ int tls_sw_recvmsg(struct sock *sk,
  		/* Do not use async mode if record is non-data or empty,
  		 * recv_end would report an error after empty records as EOF.
  		 */
@@ -550,7 +550,7 @@ index 86c813688809..5479db1728f6 100644
  			darg.async = ctx->async_capable && to_decrypt;
  		else
  			darg.async = false;
-@@ -2270,10 +2490,8 @@ int tls_sw_recvmsg(struct sock *sk,
+@@ -2288,10 +2508,8 @@ int tls_sw_recvmsg(struct sock *sk,
  		}
  
  		err = tls_rx_one_record(sk, msg, &darg);
@@ -562,7 +562,7 @@ index 86c813688809..5479db1728f6 100644
  
  		async |= darg.async;
  
-@@ -2282,12 +2500,13 @@ int tls_sw_recvmsg(struct sock *sk,
+@@ -2300,12 +2518,13 @@ int tls_sw_recvmsg(struct sock *sk,
  		 * but does not match the record type just dequeued, go to end.
  		 * We always get record type here since for tls1.2, record type
  		 * is known just after record is dequeued from stream parser.
@@ -578,7 +578,7 @@ index 86c813688809..5479db1728f6 100644
  put_on_rx_list_err:
  			__skb_queue_tail(&ctx->rx_list, darg.skb);
  			goto recv_end;
-@@ -2301,7 +2520,7 @@ int tls_sw_recvmsg(struct sock *sk,
+@@ -2319,7 +2538,7 @@ put_on_rx_list_err:
  		/* TLS 1.3 may have updated the length by more than overhead */
  		rxm = strp_msg(darg.skb);
  		chunk = rxm->full_len;
@@ -587,7 +587,7 @@ index 86c813688809..5479db1728f6 100644
  
  		if (!darg.zc) {
  			bool partially_consumed = chunk > len;
-@@ -2447,12 +2666,10 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
+@@ -2468,12 +2687,10 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
  			memset(&darg.inargs, 0, sizeof(darg.inargs));
  
  			err = tls_rx_one_record(sk, NULL, &darg);
@@ -602,7 +602,7 @@ index 86c813688809..5479db1728f6 100644
  			skb = darg.skb;
  		}
  
-@@ -2539,10 +2756,8 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
+@@ -2560,10 +2777,8 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
  			memset(&darg.inargs, 0, sizeof(darg.inargs));
  
  			err = tls_rx_one_record(sk, NULL, &darg);
@@ -614,7 +614,7 @@ index 86c813688809..5479db1728f6 100644
  
  			released = tls_read_flush_backlog(sk, prot, INT_MAX,
  							  0, decrypted,
-@@ -2552,7 +2767,7 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
+@@ -2573,7 +2788,7 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
  			tlm = tls_msg(skb);
  			decrypted += rxm->full_len;
  
@@ -623,7 +623,7 @@ index 86c813688809..5479db1728f6 100644
  		}
  
  		/* read_sock does not support reading control messages */
-@@ -2613,7 +2828,7 @@ bool tls_sw_sock_is_readable(struct sock *sk)
+@@ -2634,7 +2849,7 @@ bool tls_sw_sock_is_readable(struct sock *sk)
  		ingress_empty = list_empty(&psock->ingress_msg);
  	rcu_read_unlock();
  
@@ -632,7 +632,7 @@ index 86c813688809..5479db1728f6 100644
  		!skb_queue_empty(&ctx->rx_list);
  }
  
-@@ -2770,6 +2985,7 @@ void tls_sw_release_resources_rx(struct sock *sk)
+@@ -2791,6 +3006,7 @@ void tls_sw_release_resources_rx(struct sock *sk)
  	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_ctx);
  
  	if (ctx->aead_recv) {
@@ -640,7 +640,7 @@ index 86c813688809..5479db1728f6 100644
  		__skb_queue_purge(&ctx->rx_list);
  		crypto_free_aead(ctx->aead_recv);
  		tls_strp_stop(&ctx->strp);
-@@ -2921,6 +3137,7 @@ static struct tls_sw_context_rx *init_ctx_rx(struct tls_context *ctx)
+@@ -2942,6 +3158,7 @@ static struct tls_sw_context_rx *init_ctx_rx(struct tls_context *ctx)
  	atomic_set(&sw_ctx_rx->decrypt_pending, 1);
  	init_waitqueue_head(&sw_ctx_rx->wq);
  	skb_queue_head_init(&sw_ctx_rx->rx_list);
@@ -648,7 +648,7 @@ index 86c813688809..5479db1728f6 100644
  	skb_queue_head_init(&sw_ctx_rx->async_hold);
  
  	return sw_ctx_rx;
-@@ -3060,7 +3277,6 @@ int tls_set_sw_offload(struct sock *sk, int tx,
+@@ -3082,7 +3299,6 @@ int tls_set_sw_offload(struct sock *sk, int tx,
  
  		tls_update_rx_zc_capable(ctx);
  		sw_ctx_rx->async_capable =
@@ -656,7 +656,7 @@ index 86c813688809..5479db1728f6 100644
  			!!(tfm->__crt_alg->cra_flags & CRYPTO_ALG_ASYNC);
  
  		rc = tls_strp_init(&sw_ctx_rx->strp, sk);
-@@ -3077,8 +3293,10 @@ int tls_set_sw_offload(struct sock *sk, int tx,
+@@ -3099,8 +3315,10 @@ int tls_set_sw_offload(struct sock *sk, int tx,
  			      cipher_desc->crypto_info,
  			      /* size was checked in do_tls_setsockopt_conf */);
  		memzero_explicit(new_crypto_info, cipher_desc->crypto_info);
@@ -668,3 +668,6 @@ index 86c813688809..5479db1728f6 100644
  	}
  
  	goto out;
+-- 
+2.43.0
+

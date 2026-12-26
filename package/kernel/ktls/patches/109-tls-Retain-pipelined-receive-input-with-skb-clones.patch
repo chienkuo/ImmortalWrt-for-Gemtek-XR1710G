@@ -1,7 +1,7 @@
-From 839a07831db08ad24a9da1953ce64cbd04a3bd11 Mon Sep 17 00:00:00 2001
+From 8a5c02cd3e3e107467b0411ba4a9790b56df6c93 Mon Sep 17 00:00:00 2001
 From: LGA1150 <9155358+LGA1150@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 14:58:52 +0800
-Subject: [PATCH] tls: Retain pipelined receive input with skb clones
+Subject: [PATCH 09/11] tls: Retain pipelined receive input with skb clones
 
 The buffered RX pipeline detaches each record by copying its ciphertext
 before consuming the TCP receive queue. That adds a full-record payload
@@ -47,7 +47,7 @@ response to the request to remove the RX parser's ciphertext copy.
  3 files changed, 53 insertions(+), 1 deletion(-)
 
 diff --git a/net/tls/tls.h b/net/tls/tls.h
-index 458b6ce34299..77dbb330245f 100644
+index 458b6ce..77dbb33 100644
 --- a/net/tls/tls.h
 +++ b/net/tls/tls.h
 @@ -202,6 +202,7 @@ void tls_rx_msg_maybe_announce(struct tls_strparser *strp);
@@ -59,7 +59,7 @@ index 458b6ce34299..77dbb330245f 100644
  
  static inline struct tls_msg *tls_msg(struct sk_buff *skb)
 diff --git a/net/tls/tls_strp.c b/net/tls/tls_strp.c
-index 100a7693dc88..94e3122f31f0 100644
+index 100a769..94e3122 100644
 --- a/net/tls/tls_strp.c
 +++ b/net/tls/tls_strp.c
 @@ -104,6 +104,57 @@ struct sk_buff *tls_strp_msg_detach(struct tls_sw_context_rx *ctx)
@@ -121,10 +121,10 @@ index 100a7693dc88..94e3122f31f0 100644
   * with the input skb itself (meaning unpause will wipe it) but it can
   * be modified.
 diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
-index 8a7e29b690d0..f33b710f8682 100644
+index c0fd21c..3772cf6 100644
 --- a/net/tls/tls_sw.c
 +++ b/net/tls/tls_sw.c
-@@ -1982,7 +1982,7 @@ static int tls_rx_batch_collect(struct tls_sw_context_rx *ctx)
+@@ -2000,7 +2000,7 @@ static int tls_rx_batch_collect(struct tls_sw_context_rx *ctx)
  			err = -ENOMEM;
  			break;
  		}
@@ -134,5 +134,5 @@ index 8a7e29b690d0..f33b710f8682 100644
  			kfree(rec);
  			err = -ENOMEM;
 -- 
-2.52.0
+2.43.0
 

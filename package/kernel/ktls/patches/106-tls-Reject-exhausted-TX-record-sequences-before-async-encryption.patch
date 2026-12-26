@@ -1,7 +1,7 @@
-From 97f40f2fff0425f589970d33ec87d93a66484c7f Mon Sep 17 00:00:00 2001
+From d350b13a8b22159600a1b324bbc79792116a89e4 Mon Sep 17 00:00:00 2001
 From: LGA1150 <9155358+LGA1150@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 12:24:05 +0800
-Subject: [PATCH] tls: Reject exhausted TX record sequences before async
+Subject: [PATCH 06/11] tls: Reject exhausted TX record sequences before async
  encryption
 
 Submitting encryption before detecting record sequence exhaustion lets
@@ -28,10 +28,10 @@ Fixes: a42055e8d2c3 ("net/tls: Add support for async encryption of records for p
  1 file changed, 7 insertions(+)
 
 diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
-index 5479db1728f6..c1b7ebe454b6 100644
+index ebb7fcb..9bdfffc 100644
 --- a/net/tls/tls_sw.c
 +++ b/net/tls/tls_sw.c
-@@ -598,6 +598,13 @@ static int tls_do_encryption(struct sock *sk,
+@@ -616,6 +616,13 @@ static int tls_do_encryption(struct sock *sk,
  	struct scatterlist *sge = sk_msg_elem(msg_en, start);
  	int rc, iv_offset = 0;
  
@@ -45,3 +45,6 @@ index 5479db1728f6..c1b7ebe454b6 100644
  	/* For CCM based ciphers, first byte of IV is a constant */
  	switch (prot->cipher_type) {
  	case TLS_CIPHER_AES_CCM_128:
+-- 
+2.43.0
+

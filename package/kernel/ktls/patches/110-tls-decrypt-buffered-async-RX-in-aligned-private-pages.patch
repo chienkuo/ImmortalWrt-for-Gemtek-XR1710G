@@ -1,7 +1,7 @@
-From 60b36d461913d8c32653ded2d54378bc7d0b19fd Mon Sep 17 00:00:00 2001
+From a570aed099862f71c147b8dcdb2e4e0953fc9776 Mon Sep 17 00:00:00 2001
 From: LGA1150 <9155358+LGA1150@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 16:56:29 +0800
-Subject: [PATCH] tls: Decrypt buffered async RX in aligned private pages
+Subject: [PATCH 10/11] tls: Decrypt buffered async RX in aligned private pages
 
 Buffered receive currently decrypts retained ciphertext into a separate
 plaintext skb. DMA-backed AEAD implementations may then bounce both
@@ -54,7 +54,7 @@ avoid the crypto driver's input and output bounce copies.
  1 file changed, 60 insertions(+), 15 deletions(-)
 
 diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
-index f33b710f8682..a5a6249aab9b 100644
+index 3772cf6..6a6cb42 100644
 --- a/net/tls/tls_sw.c
 +++ b/net/tls/tls_sw.c
 @@ -36,6 +36,7 @@
@@ -76,7 +76,7 @@ index f33b710f8682..a5a6249aab9b 100644
  struct tls_rx_record {
  	struct list_head list;
  	struct sk_buff *skb;
-@@ -1590,17 +1595,19 @@ static int tls_setup_from_iter(struct iov_iter *from,
+@@ -1608,17 +1613,19 @@ out:
  
  static struct sk_buff *
  tls_alloc_clrtxt_skb(struct sock *sk, struct sk_buff *skb,
@@ -98,7 +98,7 @@ index f33b710f8682..a5a6249aab9b 100644
  	skb_copy_header(clr_skb, skb);
  	clr_skb->len = full_len;
  	clr_skb->data_len = full_len;
-@@ -1611,6 +1618,23 @@ tls_alloc_clrtxt_skb(struct sock *sk, struct sk_buff *skb,
+@@ -1629,6 +1636,23 @@ tls_alloc_clrtxt_skb(struct sock *sk, struct sk_buff *skb,
  	return clr_skb;
  }
  
@@ -122,7 +122,7 @@ index f33b710f8682..a5a6249aab9b 100644
  /* Decrypt handlers
   *
   * tls_decrypt_sw() and tls_decrypt_device() are decrypt handlers.
-@@ -1651,13 +1675,9 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1669,13 +1693,9 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  	struct sk_buff *clear_skb;
  	char *rec_seq = darg->rec ? darg->rec->rec_seq : tls_ctx->rx.rec_seq;
  	int iv_offset = 0;
@@ -137,7 +137,7 @@ index f33b710f8682..a5a6249aab9b 100644
  	if (darg->zc && (out_iov || out_sg)) {
  		clear_skb = NULL;
  
-@@ -1667,13 +1687,38 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1685,13 +1705,38 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  		else
  			n_sgout = sg_nents(out_sg);
  	} else {
@@ -178,7 +178,7 @@ index f33b710f8682..a5a6249aab9b 100644
  	}
  
  	/* Increment to accommodate AAD */
-@@ -1701,7 +1746,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1719,7 +1764,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  	dctx->offset = darg->offset;
  	dctx->copy_bytes = darg->copy_bytes;
  	sgin = &dctx->sg[0];
@@ -187,7 +187,7 @@ index f33b710f8682..a5a6249aab9b 100644
  
  	/* For CCM based ciphers, first byte of nonce+iv is a constant */
  	switch (prot->cipher_type) {
-@@ -1737,13 +1782,13 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1755,13 +1800,13 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  	/* Prepare sgin */
  	sg_init_table(sgin, n_sgin);
  	sg_set_buf(&sgin[0], dctx->aad, prot->aad_size);
@@ -204,7 +204,7 @@ index f33b710f8682..a5a6249aab9b 100644
  		sg_init_table(sgout, n_sgout);
  		sg_set_buf(&sgout[0], dctx->aad, prot->aad_size);
  
-@@ -1751,7 +1796,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1769,7 +1814,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  				   data_len + prot->tail_size);
  		if (err < 0)
  			goto exit_free;
@@ -213,7 +213,7 @@ index f33b710f8682..a5a6249aab9b 100644
  		sg_init_table(sgout, n_sgout);
  		sg_set_buf(&sgout[0], dctx->aad, prot->aad_size);
  
-@@ -1766,7 +1811,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
+@@ -1784,7 +1829,7 @@ static int tls_decrypt_sg(struct sock *sk, struct iov_iter *out_iov,
  				   prot->tail_size);
  			sg_mark_end(&sgout[pages + 1]);
  		}
@@ -223,5 +223,5 @@ index f33b710f8682..a5a6249aab9b 100644
  	}
  	dctx->free_sgout = !!pages;
 -- 
-2.52.0
+2.43.0
 
