@@ -68,11 +68,13 @@ int mt7996_hostadpt_poll_tx(uint32_t band, uint32_t budget)
     uint32_t ring_pa;
     uint32_t ring_cnt;
     uint32_t dma_reg = b ? (base + WFO_HADPT_TX3_DMA) : (base + WFO_HADPT_TX2_DMA);
+    uint32_t cpu_reg = b ? (base + WFO_HADPT_TX3_CPU) : (base + WFO_HADPT_TX2_CPU);
     uint32_t txd_base = b ? g_mt7996_wfo.txd_dram_b2_pa : g_mt7996_wfo.txd_dram_b0_pa;
     uint32_t idx;
+    uint32_t cpu_idx;
     uint32_t processed = 0u;
 
-    if (g_mt7996_wfo.hadpt_reinit_tx)
+    if (g_mt7996_wfo.hadpt_reinit_tx || !g_mt7996_wfo.hadpt_tx_pa[b])
         mt7996_hostadpt_refresh_rings();
     ring_pa = g_mt7996_wfo.hadpt_tx_pa[b];
     ring_cnt = g_mt7996_wfo.hadpt_tx_cnt[b];
@@ -92,9 +94,21 @@ int mt7996_hostadpt_poll_tx(uint32_t band, uint32_t budget)
 
         if (!d)
             break;
-        ctrl = d->ctrl;
-        if ((ctrl & 1u) == 0u) /* Host sets bit 0 == 1 when ready for NPU */
+        /*
+         * Slow-path TX protocol (host mt76 + silicon-observed stock blob):
+         * the host writes the 208B descriptor, raises ctrl bit0 as READY
+         * (mt76_npu_dma_add_buf) and advances TX_CPU_IDX.  Follow the
+         * published CPU index rather than a bit-only scan so a missed
+         * producer (e.g. ring re-init race) can never wedge the consumer;
+         * report the consumed index back via TX_DMA_IDX, which is what the
+         * host uses for completion (npu_q_read of the DMA idx register).
+         */
+        cpu_idx = wfo_hw_r32(cpu_reg);
+        if (cpu_idx >= ring_cnt)
+            cpu_idx = 0u;
+        if (idx == cpu_idx)
             break;
+        ctrl = d->ctrl;
 
         skb_pa = d->pkt_paddr;
         skb_len = (uint16_t)((ctrl >> 18) & 0x1FFFu);
