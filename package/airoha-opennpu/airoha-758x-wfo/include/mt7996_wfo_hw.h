@@ -214,23 +214,6 @@ _Static_assert(sizeof(struct wfo_hostadpt_rx_desc) == 24u, "hostadpt_rx_desc is 
 #define WFO_HADPT_RX1_CPU               0x019Cu
 
 /* -------------------------------------------------------------------------
- * 4b. WED slow-path queue table (0x1ec0c000)
- *
- * Silicon forensics (docs-wed-r13-official.txt vs docs-wed-r14-cleanroom.txt
- * + live injection on r14/r16): the stock NPU blob writes this block at
- * bring-up and it is the *only* path that makes WM deliver slow-path frames
- * into the HostADPT TX2 ring.  Without it TX2CPU/TX2DMA stay 0 forever, the
- * WM command channel starves and mt76 logs the survey-MIB timeout storm.
- * Live poke of exactly these values on r14 moved TX2CPU off zero.
- * ------------------------------------------------------------------------- */
-#define AIROHA_NPU_WED_BASE             0x1ec0c000UL
-#define WFO_WED_GATE                    0x004u /* blob: 0x100 */
-#define WFO_WED_TX2_QBASE               0x030u /* blob: TX2 ring PA */
-#define WFO_WED_TX2_QCNT                0x034u /* blob: 0x1C for cnt 12 */
-#define WFO_WED_TX2_QCFG                0x03Cu /* blob: 0x2807 for cnt 12 */
-#define WFO_WED_ALLPASS_MASK            0x140u /* blob: 0xFFFFFFFF */
-
-/* -------------------------------------------------------------------------
  * 5. Internal Cross-Hart SPSC Ring Items (in L2C-SRAM)
  * ------------------------------------------------------------------------- */
 
