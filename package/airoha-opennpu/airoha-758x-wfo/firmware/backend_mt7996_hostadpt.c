@@ -121,6 +121,28 @@ int mt7996_hostadpt_poll_tx(uint32_t band, uint32_t budget)
     idx = g_mt7996_wfo.hadpt_tx_idx[b];
     if (idx >= ring_cnt)
         idx = 0u;
+
+    /*
+     * Program the WED slow-path delivery table once per ring base (blob
+     * bring-up behaviour, silicon-verified): until c030 points at the TX2
+     * ring, WM never delivers a single slow-path frame here.
+     */
+    if (b == 0u) {
+        static uint32_t wed_prog_base;
+
+        if (wed_prog_base != ring_pa) {
+            uint32_t wed = (uint32_t)AIROHA_NPU_WED_BASE;
+
+            wfo_hw_w32(wed + WFO_WED_GATE, 0x100u);
+            wfo_hw_w32(wed + WFO_WED_TX2_QBASE, ring_pa);
+            wfo_hw_w32(wed + WFO_WED_TX2_QCNT, (ring_cnt << 1) | 0x0Au);
+            wfo_hw_w32(wed + WFO_WED_TX2_QCFG, (ring_cnt << 9) | 7u);
+            wfo_hw_w32(wed + WFO_WED_ALLPASS_MASK, 0xFFFFFFFFu);
+            wfo_fence();
+            wed_prog_base = ring_pa;
+        }
+    }
+
     while (processed < budget) {
         uint32_t desc_pa = ring_pa + (idx * sizeof(struct wfo_hostadpt_tx_desc));
         volatile struct wfo_hostadpt_tx_desc *d =
