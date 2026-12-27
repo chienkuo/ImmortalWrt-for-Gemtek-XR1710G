@@ -1,9 +1,13 @@
 From: XR1710G local firmware work
 Subject: [PATCH] wifi: mt76: add load-time NPU opt-out and guard empty NPU queues
 
-Keep the load-time npu_enable module parameter so NPU offload can be
-disabled for diagnosis without touching the DTS. Also skip the NPU RX
-queue cleanup when no descriptors were allocated (failed init path).
+The clean-room NPU WFO bridge never receives the WM WLAN_INODE_START
+handoff from the mainline mt7996 firmware, so with offload enabled the
+chip WM starves ~150-215 s after init and self-triggers L1 SER restart
+storms.  Default npu_enable to false (fail-closed); pass npu_enable=1
+explicitly to opt in once a WM firmware with NP handoff exists.  Also
+skip the NPU RX queue cleanup when no descriptors were allocated
+(failed init path).
 
 This is the missing part of DictXiong 130/131 for this tree: the
 mt7996_npu_hw_init() guard from 131 is already present in 0b717c59. The
@@ -19,9 +23,9 @@ index 7a2a1e1..1d878ac 100644
  				 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
  #define MT76_NPU_TX_RESERVED_DESC	5
  
-+static bool npu_enable = true;
++static bool npu_enable = false;
 +module_param(npu_enable, bool, 0444);
-+MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only)");
++MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only, default off)");
 +
  int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
  {

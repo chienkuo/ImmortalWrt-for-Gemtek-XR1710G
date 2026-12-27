@@ -12,21 +12,18 @@
 # full-reset restart storms.  Upstream airoha-758x-wfo documents the
 # silicon RRO/BA ring attach as not implemented (docs/mt76-hook.md).
 #
-# The opt-out itself lives in /etc/init.d/mt76-np-off (rc.d S05, which
-# runs before kmodloader) because modules.d-numbered parameter files
-# race against dependency cascades and lose.  Here we only migrate
-# installs built before that mechanism existed.
+# The opt-out is now fail-closed at the source: mt76 patch 99975
+# defaults npu_enable to false, so load order is irrelevant (an
+# rc.d/modules.d parameter file can never win against coldplug
+# uevent-time loading, verified).  This script only removes the
+# obsolete override artifacts from older overlays.
 main() {
 	[ "$(board_name)" = "gemtek,xr1710g-ubi" ] || return 0
 
-	# obsolete mechanism: numbered modules.d parameter files (the
-	# override arrived too late behind the dependency cascade)
 	rm -f /etc/modules.d/40-mt76-npu-off /etc/modules.d/90-mt76-npu-off
-
-	# make sure the S05 anchor is enabled on older overlays where it
-	# was not part of the flashed image yet
-	if [ -x /etc/init.d/mt76-np-off ] && [ ! -e /etc/rc.d/S05mt76-np-off ]; then
-		ln -s ../init.d/mt76-np-off /etc/rc.d/S05mt76-np-off
+	if [ -e /etc/rc.d/S05mt76-np-off ]; then
+		rm -f /etc/rc.d/S05mt76-np-off
+		rm -f /etc/init.d/mt76-np-off
 	fi
 
 	return 0
