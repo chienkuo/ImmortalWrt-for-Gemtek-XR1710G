@@ -19,10 +19,15 @@ main() {
 	# dependency resolution of those modules) by the time kmodloader
 	# would apply npu_enable=0 and the parameter is silently ignored.
 	[ "$(board_name)" = "gemtek,xr1710g-ubi" ] || return 0
-	# A leftover unnumbered /etc/modules.d/mt7996e file (from early
-	# bring-up) is processed by kmodloader *before* numbered files and
-	# pulls in mt76 with default npu_enable=Y, defeating the 40- override.
-	rm -f /etc/modules.d/mt7996e
+	# The kmod-mt7996e package used to install an *unnumbered*
+	# /etc/modules.d/mt7996e; kmodloader processes unnumbered files
+	# before numbered ones, so it always pulled in mt76 with default
+	# npu_enable=Y before the 40- override could apply (and deleting it
+	# outright would leave the WiFi driver unloaded).  The package now
+	# ships 65-mt7996e; migrate older installs.
+	if [ -e /etc/modules.d/mt7996e ] && [ ! -e /etc/modules.d/65-mt7996e ]; then
+		mv /etc/modules.d/mt7996e /etc/modules.d/65-mt7996e
+	fi
 	[ -e /etc/modules.d/40-mt76-npu-off ] && return 0
 	# migrate the old 90- placement which sorted after the NPU modules
 	[ -e /etc/modules.d/90-mt76-npu-off ] && {
