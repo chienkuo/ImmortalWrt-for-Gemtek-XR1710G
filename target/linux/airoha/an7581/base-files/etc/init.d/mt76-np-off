@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+# Copyright (C) 2026 ImmortalWrt-for-Gemtek-XR1710G maintainers
+#
+# Anchor mt76's NPU bridge opt-out before kmodloader can pull the wireless
+# stack in with defaults.  The load-time npu_enable parameter (patch
+# 99975) must be set at insmod time, but kmodloader ordering is not
+# controllable: the wireless chain is cascaded as a dependency of the
+# first module that needs it (unnumbered modules.d files first, coldplug
+# autoload later, etc.), so any numbered modules.d override file races
+# against it and loses.  rc.d S05 runs before S10boot (which is where
+# kmodloader runs), and the explicit chain below satisfies the OOT
+# backports dependency order (compat exports backport_dependency_symbol
+# required by cfg80211).  Remove the S05 link and the bridge is back on.
+
+START=05
+
+boot() {
+	local k=/lib/modules/$(uname -r)
+	insmod "$k/compat.ko" 2>/dev/null
+	insmod "$k/cfg80211.ko" 2>/dev/null
+	insmod "$k/mac80211.ko" 2>/dev/null
+	insmod "$k/mt76.ko npu_enable=0" 2>/dev/null
+	return 0
+}

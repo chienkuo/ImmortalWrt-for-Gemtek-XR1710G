@@ -4,6 +4,19 @@
 # Install the PON link watchdog cron entry.  Idempotent, so a flashed image
 # that already carries the entry is left untouched.
 
+. /lib/functions.sh
+
+# XR1710G is a pure Ethernet router (RTL8261BE copper 10G ports); it has no
+# PON optical link to watch and the 2-minute cron entry only spams the log.
+if [ "$(board_name)" = "gemtek,xr1710g-ubi" ]; then
+	if grep -qF 'pon-link-watchdog' /etc/crontabs/root 2>/dev/null; then
+		sed -i '/pon-link-watchdog/d' /etc/crontabs/root
+		crontab /etc/crontabs/root 2>/dev/null
+		[ -x /etc/init.d/cron ] && /etc/init.d/cron restart 2>/dev/null
+	fi
+	exit 0
+fi
+
 CRON_LINE='*/2 * * * * /usr/sbin/pon-link-watchdog'
 
 mkdir -p /etc/crontabs

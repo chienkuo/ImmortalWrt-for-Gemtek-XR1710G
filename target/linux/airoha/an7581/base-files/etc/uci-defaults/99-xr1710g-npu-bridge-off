@@ -3,38 +3,33 @@
 
 . /lib/functions.sh
 
+# The clean-room Airoha NPU WFO bridge only takes over the MT7996
+# data rings when the chip WM firmware sends WLAN_INODE_START_STAGE1/2
+# handoff commands.  The mainline mt7996_wm.bin firmware never sends
+# them, so with the bridge enabled the NPU consumes zero ring events,
+# the WM starves its RX buffer pools ~150-215 s after each (re)init
+# and self-triggers L1 SER (STOP_DMA), escalating into mcu timeout /
+# full-reset restart storms.  Upstream airoha-758x-wfo documents the
+# silicon RRO/BA ring attach as not implemented (docs/mt76-hook.md).
+#
+# The opt-out itself lives in /etc/init.d/mt76-np-off (rc.d S05, which
+# runs before kmodloader) because modules.d-numbered parameter files
+# race against dependency cascades and lose.  Here we only migrate
+# installs built before that mechanism existed.
 main() {
-	# The clean-room Airoha NPU WFO bridge only takes over the MT7996
-	# data rings when the chip WM firmware sends WLAN_INODE_START_STAGE1/2
-	# handoff commands.  The mainline mt7996_wm.bin firmware never sends
-	# them, so with the bridge enabled the NPU consumes zero ring events,
-	# the WM starves its RX buffer pools ~150-215 s after each (re)init
-	# and self-triggers L1 SER (STOP_DMA), escalating into mcu timeout /
-	# full-reset restart storms.  Upstream airoha-758x-wfo documents the
-	# silicon RRO/BA ring attach as not implemented (docs/mt76-hook.md).
-	# Keep the bridge off by default until a WM firmware with NP handoff
-	# support is available; remove the generated file to opt back in.
-	# NOTE: the modules.d file number must sort before 45-airoha-npu /
-	# 55-airoha-wfo, otherwise mt76 is already loaded (pulled in during
-	# dependency resolution of those modules) by the time kmodloader
-	# would apply npu_enable=0 and the parameter is silently ignored.
 	[ "$(board_name)" = "gemtek,xr1710g-ubi" ] || return 0
-	# The kmod-mt7996e package used to install an *unnumbered*
-	# /etc/modules.d/mt7996e; kmodloader processes unnumbered files
-	# before numbered ones, so it always pulled in mt76 with default
-	# npu_enable=Y before the 40- override could apply (and deleting it
-	# outright would leave the WiFi driver unloaded).  The package now
-	# ships 65-mt7996e; migrate older installs.
-	if [ -e /etc/modules.d/mt7996e ] && [ ! -e /etc/modules.d/65-mt7996e ]; then
-		mv /etc/modules.d/mt7996e /etc/modules.d/65-mt7996e
+
+	# obsolete mechanism: numbered modules.d parameter files (the
+	# override arrived too late behind the dependency cascade)
+	rm -f /etc/modules.d/40-mt76-npu-off /etc/modules.d/90-mt76-npu-off
+
+	# make sure the S05 anchor is enabled on older overlays where it
+	# was not part of the flashed image yet
+	if [ -x /etc/init.d/mt76-np-off ] && [ ! -e /etc/rc.d/S05mt76-np-off ]; then
+		ln -s ../init.d/mt76-np-off /etc/rc.d/S05mt76-np-off
 	fi
-	[ -e /etc/modules.d/40-mt76-npu-off ] && return 0
-	# migrate the old 90- placement which sorted after the NPU modules
-	[ -e /etc/modules.d/90-mt76-npu-off ] && {
-		mv /etc/modules.d/90-mt76-npu-off /etc/modules.d/40-mt76-npu-off
-		return 0
-	}
-	echo "mt76 npu_enable=0" > /etc/modules.d/40-mt76-npu-off
+
+	return 0
 }
 
 main
