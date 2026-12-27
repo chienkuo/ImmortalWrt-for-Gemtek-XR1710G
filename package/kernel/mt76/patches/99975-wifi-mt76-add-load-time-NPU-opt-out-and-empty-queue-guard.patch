@@ -23,7 +23,7 @@ index 7a2a1e1..1d878ac 100644
  				 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
  #define MT76_NPU_TX_RESERVED_DESC	5
  
-+static bool npu_enable = false;
++static bool npu_enable = true;
 +module_param(npu_enable, bool, 0444);
 +MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only, default off)");
 +
