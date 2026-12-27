@@ -13,10 +13,19 @@ main() {
 	# full-reset restart storms.  Upstream airoha-758x-wfo documents the
 	# silicon RRO/BA ring attach as not implemented (docs/mt76-hook.md).
 	# Keep the bridge off by default until a WM firmware with NP handoff
-	# support is available; remove this file to opt back in.
+	# support is available; remove the generated file to opt back in.
+	# NOTE: the modules.d file number must sort before 45-airoha-npu /
+	# 55-airoha-wfo, otherwise mt76 is already loaded (pulled in during
+	# dependency resolution of those modules) by the time kmodloader
+	# would apply npu_enable=0 and the parameter is silently ignored.
 	[ "$(board_name)" = "gemtek,xr1710g-ubi" ] || return 0
-	[ -e /etc/modules.d/90-mt76-npu-off ] && return 0
-	echo "mt76 npu_enable=0" > /etc/modules.d/90-mt76-npu-off
+	[ -e /etc/modules.d/40-mt76-npu-off ] && return 0
+	# migrate the old 90- placement which sorted after the NPU modules
+	[ -e /etc/modules.d/90-mt76-npu-off ] && {
+		mv /etc/modules.d/90-mt76-npu-off /etc/modules.d/40-mt76-npu-off
+		return 0
+	}
+	echo "mt76 npu_enable=0" > /etc/modules.d/40-mt76-npu-off
 }
 
 main
