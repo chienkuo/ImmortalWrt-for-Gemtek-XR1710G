@@ -365,6 +365,7 @@ struct mt7996_wfo_ctx {
     uint32_t  txfree_size;
     uint32_t  tx_b0_size;
     uint32_t  tx_b2_size;
+    uint8_t   rro_init_pending;   /* SET_DESC(0|2) arrived before PKT_BUF_ADDR */
 
     /* Host-allocated coherent DRAM tables (passed via Mailbox) */
     uint32_t  txfree_ring_pa;       /* MT_RXQ_TXFREE_BAND0 desc_dma */

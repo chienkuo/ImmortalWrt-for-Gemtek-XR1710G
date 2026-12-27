@@ -165,8 +165,22 @@ static int wfo_handle_set_desc(uint32_t ifidx, uint32_t ring_size)
 {
     switch (ifidx) {
     case 0u:
+        /* mt76 has no ordering guarantee between SET_DESC and
+         * SET_PKT_BUF_ADDR across boots (silicon-verified probe abort:
+         * "failed setting NPU wlan rx desc size").  Defer instead of
+         * failing so the host never sees an error. */
+        if (!g_mt7996_wfo.pkt_base_pa) {
+            g_mt7996_wfo.rro_b0_size = ring_size;
+            g_mt7996_wfo.rro_init_pending = 1u;
+            return NPU_RPC_OK;
+        }
         return (mt7996_rro_init_rx_ring(0u, ring_size) == 0) ? NPU_RPC_OK : NPU_RPC_FAIL;
     case 2u:
+        if (!g_mt7996_wfo.pkt_base_pa) {
+            g_mt7996_wfo.rro_b2_size = ring_size;
+            g_mt7996_wfo.rro_init_pending = 1u;
+            return NPU_RPC_OK;
+        }
         return (mt7996_rro_init_rx_ring(1u, ring_size) == 0) ? NPU_RPC_OK : NPU_RPC_FAIL;
     case 5u:
         return (mt7996_rro_init_msdu_pg_ring(0u, ring_size) == 0) ? NPU_RPC_OK : NPU_RPC_FAIL;
@@ -286,6 +300,13 @@ static int wfo_handle_set_wait(struct wfo_wlan_mbox_data *msg, uint16_t len)
         if (v0 == 0u || v0 >= 0xC0000000u)
             return NPU_RPC_FAIL;
         g_mt7996_wfo.pkt_base_pa = v0;
+        if (g_mt7996_wfo.rro_init_pending) {
+            g_mt7996_wfo.rro_init_pending = 0u;
+            if (g_mt7996_wfo.rro_b0_size)
+                mt7996_rro_init_rx_ring(0u, g_mt7996_wfo.rro_b0_size);
+            if (g_mt7996_wfo.rro_b2_size)
+                mt7996_rro_init_rx_ring(1u, g_mt7996_wfo.rro_b2_size);
+        }
         return NPU_RPC_OK;
 
     case WLAN_SET_IS_FORCE_TO_CPU:
