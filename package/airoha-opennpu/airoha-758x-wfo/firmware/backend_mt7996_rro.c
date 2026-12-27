@@ -17,6 +17,10 @@ void mt7996_rro_init_ind_cmd_ring(uint32_t size)
     struct mt7996_ind_cmd *ring = wfo_ind_cmd_ring();
     uint32_t i;
 
+    /* main_base is only valid after pool_init_sram; writing the ring before
+     * that dereferences VA 0x10000 and hangs hart0 on the bus fabric. */
+    if (!g_mt7996_wfo.sram_ready)
+        return;
     if (size == 0u || size > MT7996_WFO_IND_CMD_DEPTH)
         size = MT7996_WFO_IND_CMD_DEPTH;
     g_mt7996_wfo.ind_cmd_size = size;

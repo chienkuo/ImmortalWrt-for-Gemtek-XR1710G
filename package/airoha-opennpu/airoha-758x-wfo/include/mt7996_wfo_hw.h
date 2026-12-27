@@ -84,7 +84,10 @@
 
 /* -------------------------------------------------------------------------
  * 3. Main SRAM (0x3e81e000..0x3e877fff) PCIe-Visible WFDMA & TXD Layout
- *    Total = 416 KiB (0x68000), fits cleanly above OpenNPU .npu_sram_work.
+ *    Total = 416 KiB (0x68000).  Budget: main SRAM ends 0x3e878000, so the
+ *    static .npu_sram_work segment plus this layout must stay <= 480 KiB.
+ *    mt7996_wfo_boot_init() refuses pool init when it does not fit - keep
+ *    large non-DMA structures (e.g. TCN state) in DRAM .bss instead.
  * ------------------------------------------------------------------------- */
 #define WFO_MAIN_OFF_RRO_BAND0          0x00000u /* 1536 * 16B = 24 KiB */
 #define WFO_MAIN_OFF_RRO_BAND2          0x06000u /* 1024 * 16B = 16 KiB */

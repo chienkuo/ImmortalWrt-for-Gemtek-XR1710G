@@ -37,8 +37,14 @@ struct npu_tcn_rt_ctx {
     struct npu_tcn_sample_q15 dry_samples[2];
 } __attribute__((aligned(64)));
 
-static struct npu_tcn_rt_ctx g_tcn
-    __attribute__((section(".npu_sram_work"), aligned(64)));
+/* Kept in regular .bss (cached DRAM), NOT .npu_sram_work: main SRAM is the
+ * scarce resource for the WFDMA/WFO ring layout (WFO_MAIN_TOTAL_BYTES must
+ * fit above the static work end).  g_tcn is pure-software Q16 state with no
+ * DMA visibility requirement; DRAM access is proven (all .bss lives there).
+ * Placing it in SRAM pushed __sram_work_end to the point where
+ * mt7996_wfo_boot_init() refused pool init (silicon-verified: telemetry
+ * flags stayed 0, RX pool empty, host probe aborted). */
+static struct npu_tcn_rt_ctx g_tcn __attribute__((aligned(64)));
 
 static int tcn_job_infer(uint32_t hart_id, uint32_t *arg0_io,
                          uint32_t arg1, uint32_t budget_us)
