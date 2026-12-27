@@ -183,10 +183,27 @@ static int wfo_handle_set_desc(uint32_t ifidx, uint32_t ring_size)
         }
         return (mt7996_rro_init_rx_ring(1u, ring_size) == 0) ? NPU_RPC_OK : NPU_RPC_FAIL;
     case 5u:
+        /* msdu_pg rings need ba_base_pa; mt76 posts it after our position
+         * in the message order, so defer-replay instead of failing probe. */
+        if (!g_mt7996_wfo.ba_base_pa) {
+            g_mt7996_wfo.msdu_pg_size[0u] = ring_size;
+            g_mt7996_wfo.msdu_pg_pending = 1u;
+            return NPU_RPC_OK;
+        }
         return (mt7996_rro_init_msdu_pg_ring(0u, ring_size) == 0) ? NPU_RPC_OK : NPU_RPC_FAIL;
     case 6u:
+        if (!g_mt7996_wfo.ba_base_pa) {
+            g_mt7996_wfo.msdu_pg_size[1u] = ring_size;
+            g_mt7996_wfo.msdu_pg_pending = 1u;
+            return NPU_RPC_OK;
+        }
         return (mt7996_rro_init_msdu_pg_ring(1u, ring_size) == 0) ? NPU_RPC_OK : NPU_RPC_FAIL;
     case 7u:
+        if (!g_mt7996_wfo.ba_base_pa) {
+            g_mt7996_wfo.msdu_pg_size[2u] = ring_size;
+            g_mt7996_wfo.msdu_pg_pending = 1u;
+            return NPU_RPC_OK;
+        }
         return (mt7996_rro_init_msdu_pg_ring(2u, ring_size) == 0) ? NPU_RPC_OK : NPU_RPC_FAIL;
     case 8u:
         mt7996_rro_init_ind_cmd_ring(ring_size);
@@ -294,6 +311,14 @@ static int wfo_handle_set_wait(struct wfo_wlan_mbox_data *msg, uint16_t len)
         if (v0 == 0u || v0 >= 0xC0000000u)
             return NPU_RPC_FAIL;
         g_mt7996_wfo.ba_base_pa = v0;
+        if (g_mt7996_wfo.msdu_pg_pending) {
+            uint32_t b;
+
+            g_mt7996_wfo.msdu_pg_pending = 0u;
+            for (b = 0u; b < 3u; b++)
+                if (g_mt7996_wfo.msdu_pg_size[b])
+                    mt7996_rro_init_msdu_pg_ring(b, g_mt7996_wfo.msdu_pg_size[b]);
+        }
         return NPU_RPC_OK;
 
     case WLAN_SET_PKT_BUF_ADDR:
