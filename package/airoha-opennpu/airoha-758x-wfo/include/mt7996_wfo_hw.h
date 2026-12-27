@@ -84,7 +84,7 @@
 
 /* -------------------------------------------------------------------------
  * 3. Main SRAM (0x3e81e000..0x3e877fff) PCIe-Visible WFDMA & TXD Layout
- *    Total = 352 KiB (0x58000), fits cleanly above OpenNPU .npu_sram_work.
+ *    Total = 416 KiB (0x68000), fits cleanly above OpenNPU .npu_sram_work.
  * ------------------------------------------------------------------------- */
 #define WFO_MAIN_OFF_RRO_BAND0          0x00000u /* 1536 * 16B = 24 KiB */
 #define WFO_MAIN_OFF_RRO_BAND2          0x06000u /* 1024 * 16B = 16 KiB */
@@ -97,7 +97,9 @@
 #define WFO_MAIN_OFF_TXD_FAST_B0        0x1A000u /*  512 * 128B= 64 KiB */
 #define WFO_MAIN_OFF_TXD_FAST_B2        0x2A000u /* 1024 * 128B=128 KiB */
 #define WFO_MAIN_OFF_TX_BUFID_RING      0x4A000u /* 28672*  2B = 56 KiB */
-#define WFO_MAIN_TOTAL_BYTES            0x58000u /* 352 KiB */
+#define WFO_MAIN_OFF_TXD_SLOW_B0        0x58000u /*  256 * 128B= 32 KiB */
+#define WFO_MAIN_OFF_TXD_SLOW_B2        0x60000u /*  256 * 128B= 32 KiB */
+#define WFO_MAIN_TOTAL_BYTES            0x68000u /* 416 KiB */
 
 /* -------------------------------------------------------------------------
  * 4. Hardware Descriptor Structs (All Verified Bit-Exact)
@@ -589,6 +591,20 @@ static inline struct mt7996_hw_txd_fast *wfo_txd_fast_pool(uint32_t band)
 {
     return (struct mt7996_hw_txd_fast *)(g_mt7996_wfo.main_base +
         (band ? WFO_MAIN_OFF_TXD_FAST_B2 : WFO_MAIN_OFF_TXD_FAST_B0));
+}
+
+/*
+ * Slow-path TXWI landing pool.  The stock blob receives this base via
+ * WLAN_SET_TX_BUF_SPACE_HW_BASE, but the mt76 host never sends that op
+ * (silicon-verified: txd_dram_b0_pa stays 0 through a full boot), so the
+ * clean-room consumer must own its own pool or poll_tx can never run.
+ */
+static inline uint32_t wfo_txd_slow_pool_pa(uint32_t band)
+{
+    if (!g_mt7996_wfo.main_base)
+        return 0u;
+    return (uint32_t)g_mt7996_wfo.main_base +
+           (band ? WFO_MAIN_OFF_TXD_SLOW_B2 : WFO_MAIN_OFF_TXD_SLOW_B0);
 }
 
 static inline uint16_t *wfo_tx_bufid_free_ring(void)

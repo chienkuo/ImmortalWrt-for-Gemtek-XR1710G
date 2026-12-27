@@ -28,15 +28,39 @@ void mt7996_hostadpt_refresh_rings(void)
         if (tx2 != 0u) {
             g_mt7996_wfo.hadpt_tx_pa[0] = tx2;
             g_mt7996_wfo.hadpt_tx_cnt[0] = wfo_hw_r32(base + WFO_HADPT_TX2_CNT);
-            g_mt7996_wfo.hadpt_tx_idx[0] = 0u;
+            /* Host queue sync resumes at TX_DMA_IDX: adopt it, not 0. */
+            g_mt7996_wfo.hadpt_tx_idx[0] = wfo_hw_r32(base + WFO_HADPT_TX2_DMA);
         }
         if (tx3 != 0u) {
             g_mt7996_wfo.hadpt_tx_pa[1] = tx3;
             g_mt7996_wfo.hadpt_tx_cnt[1] = wfo_hw_r32(base + WFO_HADPT_TX3_CNT);
-            g_mt7996_wfo.hadpt_tx_idx[1] = 0u;
+            g_mt7996_wfo.hadpt_tx_idx[1] = wfo_hw_r32(base + WFO_HADPT_TX3_DMA);
         }
         if (tx2 != 0u || tx3 != 0u)
             g_mt7996_wfo.hadpt_reinit_tx = 0u;
+    }
+
+    /*
+     * A queue re-arm writes a fresh desc_base while our cache still holds a
+     * non-zero stale ring: detect the base change per band and resync.
+     */
+    {
+        uint32_t t;
+
+        t = wfo_hw_r32(base + WFO_HADPT_TX2_BASE);
+        if (t != 0u && t != g_mt7996_wfo.hadpt_tx_pa[0u] &&
+            g_mt7996_wfo.hadpt_tx_pa[0u] != 0u) {
+            g_mt7996_wfo.hadpt_tx_pa[0u] = t;
+            g_mt7996_wfo.hadpt_tx_cnt[0u] = wfo_hw_r32(base + WFO_HADPT_TX2_CNT);
+            g_mt7996_wfo.hadpt_tx_idx[0u] = wfo_hw_r32(base + WFO_HADPT_TX2_DMA);
+        }
+        t = wfo_hw_r32(base + WFO_HADPT_TX3_BASE);
+        if (t != 0u && t != g_mt7996_wfo.hadpt_tx_pa[1u] &&
+            g_mt7996_wfo.hadpt_tx_pa[1u] != 0u) {
+            g_mt7996_wfo.hadpt_tx_pa[1u] = t;
+            g_mt7996_wfo.hadpt_tx_cnt[1u] = wfo_hw_r32(base + WFO_HADPT_TX3_CNT);
+            g_mt7996_wfo.hadpt_tx_idx[1u] = wfo_hw_r32(base + WFO_HADPT_TX3_DMA);
+        }
     }
 
     if (g_mt7996_wfo.hadpt_reinit_rx || g_mt7996_wfo.hadpt_rx_pa[0] == 0u) {
@@ -70,18 +94,33 @@ int mt7996_hostadpt_poll_tx(uint32_t band, uint32_t budget)
     uint32_t dma_reg = b ? (base + WFO_HADPT_TX3_DMA) : (base + WFO_HADPT_TX2_DMA);
     uint32_t cpu_reg = b ? (base + WFO_HADPT_TX3_CPU) : (base + WFO_HADPT_TX2_CPU);
     uint32_t txd_base = b ? g_mt7996_wfo.txd_dram_b2_pa : g_mt7996_wfo.txd_dram_b0_pa;
+    uint32_t txd_mask = 0x1FFu;
     uint32_t idx;
-    uint32_t cpu_idx;
     uint32_t processed = 0u;
 
     if (g_mt7996_wfo.hadpt_reinit_tx || !g_mt7996_wfo.hadpt_tx_pa[b])
         mt7996_hostadpt_refresh_rings();
     ring_pa = g_mt7996_wfo.hadpt_tx_pa[b];
     ring_cnt = g_mt7996_wfo.hadpt_tx_cnt[b];
-    if (!ring_pa || !ring_cnt || !txd_base)
+    if (!ring_pa || !ring_cnt)
         return 0;
+    if (!txd_base) {
+        /*
+         * The mt76 host never sends WLAN_SET_TX_BUF_SPACE_HW_BASE, so the
+         * TXWI landing pool base can legitimately be zero: fall back to our
+         * own L2-SRAM slow pool (silicon gap that wedged r14/r15: without a
+         * pool poll_tx returned 0 and the WM command channel starved).
+         */
+        txd_base = wfo_txd_slow_pool_pa(b);
+        if (!txd_base)
+            return 0;
+        /* 256B stride x 256 slots = 64KiB... our pool is 32KiB: 128B slots. */
+        txd_mask = 0xFFu;
+    }
 
     idx = g_mt7996_wfo.hadpt_tx_idx[b];
+    if (idx >= ring_cnt)
+        idx = 0u;
     while (processed < budget) {
         uint32_t desc_pa = ring_pa + (idx * sizeof(struct wfo_hostadpt_tx_desc));
         volatile struct wfo_hostadpt_tx_desc *d =
@@ -94,21 +133,19 @@ int mt7996_hostadpt_poll_tx(uint32_t band, uint32_t budget)
 
         if (!d)
             break;
-        /*
-         * Slow-path TX protocol (host mt76 + silicon-observed stock blob):
-         * the host writes the 208B descriptor, raises ctrl bit0 as READY
-         * (mt76_npu_dma_add_buf) and advances TX_CPU_IDX.  Follow the
-         * published CPU index rather than a bit-only scan so a missed
-         * producer (e.g. ring re-init race) can never wedge the consumer;
-         * report the consumed index back via TX_DMA_IDX, which is what the
-         * host uses for completion (npu_q_read of the DMA idx register).
-         */
-        cpu_idx = wfo_hw_r32(cpu_reg);
-        if (cpu_idx >= ring_cnt)
-            cpu_idx = 0u;
-        if (idx == cpu_idx)
-            break;
         ctrl = d->ctrl;
+        /*
+         * Slow-path TX protocol (host mt76 source + silicon-observed stock
+         * blob): mt76_npu_dma_add_buf() writes the 208B descriptor and
+         * raises ctrl bit0 (READY) -- it writes NO doorbell register and
+         * never touches TX_CPU_IDX, so the descriptor bit is the only
+         * publication edge.  The consumer clears bit0 (host reclaim sees
+         * queue_available()), echoes its cursor into TX_DMA_IDX (what
+         * mt76_dma_read_dma_idx()/queue sync reads back) and mirrors it
+         * into TX_CPU_IDX the way the stock blob does (413/413 under load).
+         */
+        if ((ctrl & 1u) == 0u)
+            break;
 
         skb_pa = d->pkt_paddr;
         skb_len = (uint16_t)((ctrl >> 18) & 0x1FFFu);
@@ -117,8 +154,8 @@ int mt7996_hostadpt_poll_tx(uint32_t band, uint32_t budget)
         if (skb_len > 2048u)
             skb_len = 2048u;
 
-        /* 256-byte stride per TXWI slot in npu_txd_addr */
-        txd_slot_pa = txd_base + ((idx & 0x1FFu) << 8);
+        /* TXWI slot: 256B stride on a host pool, 128B on our fallback pool */
+        txd_slot_pa = txd_base + ((idx & txd_mask) << (txd_mask == 0xFFu ? 7 : 8));
 
         /* Hardware GDMA copy of 76-byte MT7996 TXWI (desc + 16 -> txd_slot_pa) */
         wfo_gdma_copy(MT7996_GDMA_CH_TX_SLOW,
@@ -146,6 +183,7 @@ int mt7996_hostadpt_poll_tx(uint32_t band, uint32_t budget)
             idx = 0u;
         g_mt7996_wfo.hadpt_tx_idx[b] = idx;
         wfo_hw_w32(dma_reg, idx);
+        wfo_hw_w32(cpu_reg, idx);
         g_mt7996_wfo.stats.hostadpt_tx_pkts++;
         processed++;
     }
