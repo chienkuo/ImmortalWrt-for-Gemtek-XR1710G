@@ -99,7 +99,7 @@
 	 * firmware-name) on the mainline driver instead of the clean-room
 	 * stack below, with the mt76 WFO bridge forced on.
 	 */
-	status = "okay";
+	status = "disabled";
 };
 
 &{/soc} {
@@ -157,15 +157,11 @@
 &pcie0 {
 	pcie@0,0 {
 		wifi@0,0 {
-			/* EXPERIMENT r13-expt: keep the phandle (it points at
-			 * the now-enabled mainline &npu), mirroring the
-			 * w1700k/valyrian official wiring.
-			 */
-			airoha,npu = <&npu>;
+			/delete-property/ airoha,npu;
 		};
 	};
 };
 
 &npu_clean {
-	status = "disabled";
+	status = "okay";
 };
