@@ -40,6 +40,20 @@
 	};
 
 	/*
+	 * r23: PCIe-visible WFO ring region (WFO_MAIN_TOTAL 0x68000).  The
+	 * MT7996 WFDMA engines fetch these descriptor rings as PCIe bus
+	 * masters; NPU main SRAM is NOT reachable from the PCIe path
+	 * (silicon-proven: chip-side DMA to the SRAM alias never completes
+	 * -> AER Completion Timeout, WM MCU death ~78 s after first RX).
+	 * Place it in DRAM next to npu_pkt (chip reachability proven) and
+	 * inside the NPU's first-1 GiB addressing window.
+	 */
+	npu_wfo_main: npu-wfo-main@90e0e000 {
+		no-map;
+		reg = <0x0 0x90e0e000 0x0 0x80000>;
+	};
+
+	/*
 	 * Fork addition (928-01/928-02): NPU V2 can only address the first 1 GiB
 	 * of DRAM, so coherent buffers shared with the NPU must come from a pool
 	 * inside that window. 16 MiB covers mt76 plus the mailbox (~10.7 MiB with
