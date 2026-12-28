@@ -61,8 +61,9 @@
 #define MT7996_GDMA_CH_TX_SLOW          0u      /* Hart 2: 76B txwi copy */
 #define MT7996_GDMA_CH_RX_HOSTADPT      3u      /* Hart 3: RX payload -> Linux page_pool */
 
-/* Compatibility version reported by GET_WAIT_NPU_VERSION (0.1111 -> 16K HW tokens) */
-#define MT7996_WFO_COMPAT_VERSION       1111u
+/* Compatibility version reported by GET_WAIT_NPU_VERSION (0.1111 -> 16K HW tokens,
+ * 0.1112 -> r23 WFO main region in PCIe-visible DRAM via MIB16) */
+#define MT7996_WFO_COMPAT_VERSION       1112u
 
 /* -------------------------------------------------------------------------
  * 2. L2C-SRAM (0x3e880000..0x3e8bffff, 256 KiB) Fixed Map
@@ -341,6 +342,9 @@ struct mt7996_wfo_ctx {
     /* SRAM base pointers (L2C-SRAM 256 KiB + Main SRAM 352 KiB) */
     uintptr_t l2c_base;
     uintptr_t main_base;
+    /* r23: PCIe-visible PA of the "wfo-main" DRAM region holding main_base;
+     * 0 = legacy placement inside main SRAM (not reachable from PCIe). */
+    uint32_t  main_dram_pa;
     uint32_t  sram_ready;
 
     /* DTS reserved DRAM regions (< 0xc0000000) */
@@ -493,7 +497,15 @@ static inline int wfo_gdma_copy(uint32_t ch, uint32_t src_pa, uint32_t dst_pa,
 
 static inline uint32_t wfo_sram_phys(const void *va)
 {
-    return npu_sram_to_dma_phys((uint32_t)(uintptr_t)va);
+    uintptr_t v = (uintptr_t)va;
+
+    /* r23: with the main region in DRAM its VAs live in the uncached DRAM
+     * window, not the SRAM window; report the real PCIe bus address there. */
+    if (g_mt7996_wfo.main_dram_pa &&
+        v >= g_mt7996_wfo.main_base &&
+        v < g_mt7996_wfo.main_base + (uintptr_t)WFO_MAIN_TOTAL_BYTES)
+        return g_mt7996_wfo.main_dram_pa + (uint32_t)(v - g_mt7996_wfo.main_base);
+    return npu_sram_to_dma_phys((uint32_t)v);
 }
 
 static inline void wfo_dcache_inv_range(const void *va, size_t len)

@@ -509,20 +509,40 @@ void mt7996_wfo_boot_init(void)
     uintptr_t sram_end = ((uintptr_t)__sram_work_end + 63u) & ~(uintptr_t)63u;
     uintptr_t main_limit = (uintptr_t)AIROHA_NPU_RV32_SRAM_BASE +
                            (uintptr_t)AIROHA_NPU_L2_SRAM_SIZE_7581;
+    uintptr_t main_va;
+    uint32_t mib_wfo_main;
     uint32_t h;
 
     memset(&g_mt7996_wfo, 0, sizeof(g_mt7996_wfo));
     for (h = 0u; h < 8u; h++)
         g_mt7996_wfo.hart_idle[h] = 1u;
 
-    if (sram_end + WFO_MAIN_TOTAL_BYTES > main_limit) {
-        npu_printf("[WFO-MT7996] Main SRAM insufficient: end=0x%08x need=0x%x\n",
-                   (uint32_t)sram_end, (uint32_t)WFO_MAIN_TOTAL_BYTES);
-        return;
+    /*
+     * r23: the WFDMA rings, TXD_FAST and TX_BUFID tables are accessed by the
+     * MT7996 as PCIe bus master; main SRAM has no PCIe inbound alias
+     * (silicon-proven: first RX completion -> AER Completion Timeout).  The
+     * host publishes a PCIe-visible DRAM region in MIB16 (DTS "wfo-main")
+     * before releasing hart 0.  MIB16 == 0 keeps the legacy main-SRAM
+     * placement so the FW still boots without the host contract.
+     */
+    mib_wfo_main = wfo_hw_r32((uint32_t)(AIROHA_NPU_MBOX_BASE +
+                                         AIROHA_NPU_MIB_REG(AIROHA_NPU_MIB_WFO_MAIN)));
+    if (mib_wfo_main) {
+        g_mt7996_wfo.main_dram_pa = mib_wfo_main;
+        main_va = (uintptr_t)wfo_dram_uncached(mib_wfo_main);
+    } else {
+        if (sram_end + WFO_MAIN_TOTAL_BYTES > main_limit) {
+            npu_printf("[WFO-MT7996] Main SRAM insufficient: end=0x%08x need=0x%x\n",
+                       (uint32_t)sram_end, (uint32_t)WFO_MAIN_TOTAL_BYTES);
+            return;
+        }
+        main_va = sram_end;
     }
-    mt7996_pool_init_sram(l2c_va, sram_end);
-    npu_printf("[WFO-MT7996] Eagle BE19000 ready: L2C=0x%08x Main=0x%08x\n",
-               (uint32_t)l2c_va, (uint32_t)sram_end);
+    mt7996_pool_init_sram(l2c_va, main_va);
+    npu_printf("[WFO-MT7996] Eagle BE19000 ready: L2C=0x%08x Main=0x%08x %s PA=0x%08x\n",
+               (uint32_t)l2c_va, (uint32_t)main_va,
+               g_mt7996_wfo.main_dram_pa ? "DRAM" : "SRAM",
+               g_mt7996_wfo.main_dram_pa);
 #endif
 }
 

@@ -34,6 +34,10 @@
 #define AIROHA_NPU_MIB_READY_MAGIC      13U
 #define AIROHA_NPU_MIB_HUNG_CORE_MASK   19U
 #define AIROHA_NPU_MIB_UART_MUTE        21U /* Non-zero mutes RV32 direct UART0 prints */
+#define AIROHA_NPU_MIB_WFO_MAIN         16U /* Host publishes the PCIe-visible PA of the
+                                             * WFO ring region (DTS "wfo-main") before
+                                             * releasing hart 0; 0 = FW keeps the legacy
+                                             * main-SRAM ring placement. */
 
 enum airoha_npu_func_id {
     AIROHA_MFUNC_WIFI   = 0, /* Eagle/Kite WED & RRO offload */

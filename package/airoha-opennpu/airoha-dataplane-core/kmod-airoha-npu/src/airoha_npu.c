@@ -2715,6 +2715,29 @@ static int npu_probe(struct platform_device *pdev)
 		  np->mbox + AIROHA_NPU_MIB_REG(10));
 	iowrite32(0x40000U, np->mbox + AIROHA_NPU_MIB_REG(11));
 	iowrite32(0U, np->mbox + AIROHA_NPU_MIB_REG(12));
+
+	/*
+	 * r23: the MT7996 WFDMA engines are PCIe bus masters and cannot reach
+	 * NPU main SRAM (silicon-proven: first RX completion -> AER CmpltTO ->
+	 * WM MCU death).  Publish the PA of the DTS "wfo-main" reserved region
+	 * to the firmware via MIB16 before the first hart is released; the FW
+	 * moves the whole WFO main region (rings, TXD_FAST, TX_BUFID) there.
+	 * An absent region leaves MIB16 at 0: FW keeps the legacy placement.
+	 */
+	{
+		struct resource wfo_res;
+		u32 wfo_main_pa = 0;
+
+		if (!of_reserved_mem_region_to_resource_byname(np->dev->of_node,
+							       "wfo-main",
+							       &wfo_res)) {
+			wfo_main_pa = lower_32_bits(wfo_res.start);
+			dev_info(np->dev, "wfo-main ring PA 0x%08x\n",
+				 wfo_main_pa);
+		}
+		iowrite32(wfo_main_pa,
+			  np->mbox + AIROHA_NPU_MIB_REG(AIROHA_NPU_MIB_WFO_MAIN));
+	}
 	wmb();
 
 	ret = npu_load_firmware(np);
