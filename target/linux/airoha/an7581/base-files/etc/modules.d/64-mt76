@@ -1,0 +1,5 @@
+# r23: opt-in to Airoha NPU WLAN offload (mt76 99975 default is fail-closed).
+# The clean-room WFO bridge (kmod-airoha-npu + airoha-758x-wfo) provides the
+# WLAN_INODE_START handoff the upstream comment asked for; rings live in the
+# PCIe-visible "wfo-main" region so the MT7996 WFDMA engines can reach them.
+mt76 npu_enable=1
