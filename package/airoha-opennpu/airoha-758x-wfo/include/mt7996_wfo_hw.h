@@ -62,8 +62,12 @@
 #define MT7996_GDMA_CH_RX_HOSTADPT      3u      /* Hart 3: RX payload -> Linux page_pool */
 
 /* Compatibility version reported by GET_WAIT_NPU_VERSION (0.1111 -> 16K HW tokens,
- * 0.1112 -> r23 WFO main region in PCIe-visible DRAM via MIB16) */
-#define MT7996_WFO_COMPAT_VERSION       1112u
+ * 0.1112 -> r23 WFO main region in PCIe-visible DRAM via MIB16,
+ * 0.1113 -> r24 boot telemetry + DRAM window self-test,
+ * 0.1114 -> r27 INODE dialect alias (mt76 carries START_STAGE1/2 in the
+ *           mailbox ifindex)
+ * 0.1115 -> r28 pcie_addr telemetry dbg4/dbg5 (chip BAR reachability) */
+#define MT7996_WFO_COMPAT_VERSION       1119u
 
 /* -------------------------------------------------------------------------
  * 2. L2C-SRAM (0x3e880000..0x3e8bffff, 256 KiB) Fixed Map

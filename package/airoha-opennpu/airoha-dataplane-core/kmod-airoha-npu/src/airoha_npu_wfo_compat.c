@@ -29,6 +29,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/slab.h>
 #include <linux/err.h>
+#include <linux/unaligned.h>
 #include <linux/soc/airoha/airoha_offload.h>
 
 #define WFO_NPU_WINDOW_BASE	0x1e900000UL
@@ -99,7 +100,11 @@ static int wfo_compat_set_rmem(struct airoha_npu *npu, int ifindex,
 							&res);
 	if (err)
 		return err;
+	/* Raw PA by FW contract: backend_mt7996_ctrl.c rejects v0 >=
+	 * 0xC0000000 for these pools, i.e. it expects the 0x8xxxxxxx
+	 * spelling and does its own window translation. */
 	val = (u32)res.start;
+	dev_info(npu->dev, "wfo rmem %s pa=0x%08x\n", name, val);
 	return wfo_compat_mbox(ifindex, WFO_WLAN_OP_SET, cmd, &val,
 			       sizeof(val), NULL, 0);
 }
@@ -169,12 +174,45 @@ static void wfo_compat_disable_irq(struct airoha_npu *npu, int q)
 			  WFO_NPU_IRQ_RX_MASK(q));
 }
 
+/*
+ * r34 probe: trace every queue-block write whose value looks like a
+ * memory address.  The MT7996 reads these queue registers through the
+ * NPU register window and issues PCIe DMAs at the addresses they hold;
+ * a value outside the chip-decodable window produces exactly the
+ * observed T~82s Completion-Timeout storm.  Log bus-view, raw-PA and
+ * NPU-SRAM spellings so the fatal base is named in dmesg.
+ */
+static int wfo_compat_reg_read(void *context, unsigned int reg,
+			       unsigned int *val)
+{
+	void __iomem *base = context;
+
+	*val = readl(base + reg);
+	return 0;
+}
+
+static int wfo_compat_reg_write(void *context, unsigned int reg,
+				unsigned int val)
+{
+	void __iomem *base = context;
+
+	writel(val, base + reg);
+
+	if ((val >= 0x08000000U && val < 0x0A000000U) ||
+	    (val >= 0x01000000U && val < 0x40000000U) ||
+	    val >= 0x80000000U)
+		pr_info_ratelimited("npuq wr 0x%05x = 0x%08x\n", reg, val);
+	return 0;
+}
+
 static const struct regmap_config wfo_compat_regmap_config = {
 	.name		= "airoha-npu-compat",
 	.reg_bits	= 32,
 	.val_bits	= 32,
 	.reg_stride	= 4,
 	.disable_locking = true,
+	.reg_read	= wfo_compat_reg_read,
+	.reg_write	= wfo_compat_reg_write,
 };
 
 static struct airoha_npu *wfo_compat_get(struct device *dev)
@@ -204,7 +242,7 @@ static struct airoha_npu *wfo_compat_get(struct device *dev)
 	if (!base)
 		return ERR_PTR(-ENOMEM);
 
-	regmap = regmap_init_mmio(npudev, base, &wfo_compat_regmap_config);
+	regmap = regmap_init(npudev, NULL, base, &wfo_compat_regmap_config);
 	if (IS_ERR(regmap)) {
 		iounmap(base);
 		return ERR_CAST(regmap);

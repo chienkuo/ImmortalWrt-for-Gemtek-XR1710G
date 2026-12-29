@@ -202,7 +202,15 @@ struct npu_shared {
 
     /* --- SQM config --- */
     struct npu_sqm_ctrl sqm_ctrl;                     /* 0x3f80..0x3fbf */
-    uint8_t pad1[0x4000 - 0x3fc0];
+    /* --- r24 WFO boot telemetry (host view 0x1e903fc0; carve-out of pad) --- */
+    volatile uint32_t wfo_dbg0;                       /* 0x3fc0: 0x57460001 DRAM / 0x57460000 SRAM */
+    volatile uint32_t wfo_dbg1;                       /* 0x3fc4: MIB16 as the FW read it at boot */
+    volatile uint32_t wfo_dbg2;                       /* 0x3fc8: DRAM window self-test, 0 = PASS */
+    volatile uint32_t wfo_dbg3;                       /* 0x3fcc: last RXDESC base handed to mt76 */
+    volatile uint32_t wfo_dbg4;                       /* 0x3fd0: SET_PCIE_ADDR(0) reg_pa as received */
+    volatile uint32_t wfo_dbg5;                       /* 0x3fd4: readback of reg_pa+0x08 after FW size write */
+    volatile uint32_t wfo_dbg6;                       /* 0x3fd8: last INODE op served */
+    uint8_t pad1[0x4000 - 0x3fdc];
 } __attribute__((aligned(64)));
 
 _Static_assert(offsetof(struct npu_shared, chip_family) == 0x0020, "ABI");

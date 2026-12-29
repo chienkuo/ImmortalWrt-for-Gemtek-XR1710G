@@ -177,6 +177,13 @@ static bool nowifi = true;
 module_param(nowifi, bool, 0444);
 MODULE_PARM_DESC(nowifi, "Allow NOWIFI idle clock gating when every hart is powered off");
 
+/* r24 debug knob: PA published to the FW in MIB16 for the WFO main ring
+ * region.  0xffffffff (default) resolves the DTS "wfo-main" region;
+ * 0 forces the legacy in-SRAM placement (r22 behaviour) for A/B testing. */
+static uint wfo_main_pa_override = 0xffffffffU;
+module_param(wfo_main_pa_override, uint, 0444);
+MODULE_PARM_DESC(wfo_main_pa_override, "WFO main ring PA for MIB16 (0 = legacy SRAM, 0xffffffff = DTS)");
+
 /* ---------------------------------------------------------------------- */
 /* Coherent mailbox slot pool                                             */
 /* ---------------------------------------------------------------------- */
@@ -2726,16 +2733,23 @@ static int npu_probe(struct platform_device *pdev)
 	 */
 	{
 		struct resource wfo_res;
-		u32 wfo_main_pa = 0;
+		u32 pa = wfo_main_pa_override;
 
-		if (!of_reserved_mem_region_to_resource_byname(np->dev->of_node,
-							       "wfo-main",
-							       &wfo_res)) {
-			wfo_main_pa = lower_32_bits(wfo_res.start);
-			dev_info(np->dev, "wfo-main ring PA 0x%08x\n",
-				 wfo_main_pa);
+		if (pa == 0xffffffffU) {
+			if (!of_reserved_mem_region_to_resource_byname(np->dev->of_node,
+								       "wfo-main",
+								       &wfo_res))
+				/* Publish the FE/PCIe bus view (DRAM at
+				 * PA - 0x80000000): silicon-proven r24, the
+				 * raw PA leaves the WFDMA engines unmapped
+				 * and the BSS never starts. */
+				pa = lower_32_bits(wfo_res.start) - 0x80000000U;
+			else
+				pa = 0;
 		}
-		iowrite32(wfo_main_pa,
+		dev_info(np->dev, "wfo-main ring PA 0x%08x (param 0x%08x)\n",
+			 pa, wfo_main_pa_override);
+		iowrite32(pa,
 			  np->mbox + AIROHA_NPU_MIB_REG(AIROHA_NPU_MIB_WFO_MAIN));
 	}
 	wmb();

@@ -25,8 +25,6 @@
 int mt7996_tdma_init_tx(void)
 {
     struct fe_tdma_desc *ring;
-    uint32_t ring_pa;
-    uint32_t v;
     uint32_t i;
 
     if (!g_mt7996_wfo.sram_ready)
@@ -39,54 +37,32 @@ int mt7996_tdma_init_tx(void)
     }
     wfo_fence();
 
-    ring_pa = wfo_sram_phys(ring);
-    wfo_hw_w32(TDMA_TX_RING_BASE(0u) + 0x00u, ring_pa);
-    wfo_hw_w32(TDMA_TX_RING_BASE(0u) + 0x04u, MT7996_WFO_TDMA_TX0_DEPTH);
-    wfo_hw_w32(TDMA_TX_RING_BASE(0u) + 0x08u, 0u);
     g_mt7996_wfo.tdma_tx0_cpu_idx = 0u;
 
-    /* Interrupt coalescing and TX0 done enable */
-    wfo_hw_w32((uint32_t)AIROHA_FE_TDMA_DELAY_INT, 0x01010101u);
-    wfo_hw_w32((uint32_t)AIROHA_FE_TDMA_INT_MASK, 0x00000001u);
-
-    /* Enable TDMA TX DMA + burst configuration */
-    v = wfo_hw_r32((uint32_t)AIROHA_FE_TDMA_GLB_CFG);
-    v |= 0x00000071u; /* bit0=TX_EN, bits[5:4]=burst, bit6=WB_DDONE */
-    wfo_hw_w32((uint32_t)AIROHA_FE_TDMA_GLB_CFG, v);
-
-    /* Enable CDM4 -> TDMA Hardware TX-Done FIFO (0x1fb50fdc..0x1fb50fe8) */
-    wfo_hw_w32((uint32_t)AIROHA_FE_CDM4_TXDONE_EN, 3u);
-    wfo_hw_w32((uint32_t)AIROHA_FE_CDM4_TXDONE_ROUTE, 0x80048004u);
-    v = wfo_hw_r32((uint32_t)AIROHA_FE_TDMA_TXDONE_CFG);
-    v = (v & 0xFFF300FFu) | 0x00190100u;
-    wfo_hw_w32((uint32_t)AIROHA_FE_TDMA_TXDONE_CFG, v);
-
-    wfo_fence();
+    /*
+     * r30: the FE TDMA ring/control registers live in the ARM-side
+     * ethernet block (0x1fb50000..); the RV32 NPU has no path there and
+     * the first write hung the mailbox hart (silicon-proven r29: boot
+     * log stops dead at "failed setting NPU wlan txrx addr2").  Program
+     * the rings in SRAM only; without a programmed FE ring the TDMA
+     * engines simply never touch them, which the host-delivery path
+     * (RRO -> slow_rx -> HostADPT WRDM via GDMA) never needed.  FE-side
+     * bring-up, if ever required, belongs to the host PPE driver.
+     */
     return 0;
 }
 
 int mt7996_tdma_init_rx(void)
 {
     uint32_t r, i;
-    uint32_t v;
 
     if (!g_mt7996_wfo.sram_ready || !g_mt7996_wfo.tx_pkt_base_pa)
         return -1;
 
-    /* Enable FE/QDMA0 WDMA -> TDMA RX path (bit 31) */
-    v = wfo_hw_r32((uint32_t)AIROHA_QDMA0_WDMA_RX_EN);
-    wfo_hw_w32((uint32_t)AIROHA_QDMA0_WDMA_RX_EN, v | 0x80000000u);
-
     for (r = 0u; r < 2u; r++) {
         struct fe_tdma_desc *ring = wfo_tdma_rx_ring(r);
-        uint32_t base_reg = TDMA_RX_RING_BASE(r);
-        uint32_t ring_pa = wfo_sram_phys(ring);
 
         memset(ring, 0, sizeof(*ring) * MT7996_WFO_TDMA_RX_DEPTH);
-        wfo_hw_w32(base_reg + 0x00u, ring_pa);
-        v = wfo_hw_r32(base_reg + 0x04u);
-        v = (v & 0xFFFFE000u) | MT7996_WFO_TDMA_RX_DEPTH;
-        wfo_hw_w32(base_reg + 0x04u, v);
 
         for (i = 0u; i < MT7996_WFO_TDMA_RX_DEPTH; i++) {
             int tx_id = mt7996_pool_alloc_tx();
@@ -101,16 +77,10 @@ int mt7996_tdma_init_rx(void)
             ring[i].w1 = FE_TDMA_RX_BUF_LEN; /* DDONE = 0, len = 2048 */
         }
         wfo_fence();
-        wfo_hw_w32(base_reg + 0x08u, MT7996_WFO_TDMA_RX_DEPTH - 1u);
-        wfo_hw_w32(base_reg + 0x0Cu, 0u);
         g_mt7996_wfo.tdma_rx_idx[r] = 0u;
     }
 
-    /* Enable TDMA RX DMA (bit 2) */
-    v = wfo_hw_r32((uint32_t)AIROHA_FE_TDMA_GLB_CFG);
-    wfo_hw_w32((uint32_t)AIROHA_FE_TDMA_GLB_CFG, v | 0x00000004u);
     g_mt7996_wfo.tdma_initialized = 1u;
-    wfo_fence();
     return 0;
 }
 
@@ -120,6 +90,12 @@ int mt7996_tdma_tx_enqueue(uint16_t buf_id, uint32_t eth_paddr, uint16_t eth_len
     volatile struct fe_tdma_desc *d = &wfo_tdma_tx0_ring()[idx];
     uint32_t pad_len = (eth_len >= 60u) ? (uint32_t)eth_len : 60u;
     uint16_t next_idx;
+
+    /* FE TDMA (0x1fb5xxxx) is unreachable from the NPU harts; the kick
+     * register write below would wedge the calling hart.  Callers fall
+     * back to the HostADPT slow path on -1 (r31). */
+    if (!g_mt7996_wfo.tdma_initialized)
+        return -1;
 
     /* Descriptor must have been completed by HW (DDONE == 1) before reuse */
     if ((d->w1 & FE_TDMA_DDONE_BIT) == 0u)

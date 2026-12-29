@@ -10,6 +10,9 @@
 #include "mt7996_wfo_hw.h"
 #include "airoha_wfo_backend.h"
 #include "npu_app.h"
+#ifndef WFO_MT7996_HOST_TEST
+#include "npu_shared.h" /* NPU_SHMEM_BASE for the boot telemetry block */
+#endif
 
 #ifndef WFO_MT7996_HOST_TEST
 extern uint8_t __sram_work_end[];
@@ -97,7 +100,25 @@ static int wfo_handle_get_wait(struct wfo_wlan_mbox_data *msg, uint16_t len)
         default:
             return NPU_RPC_FAIL;
         }
+        /*
+         * r32: mt76 writes these bases straight into the WED/RRO queue
+         * desc_base registers and the MT7996 consumes them as PCIe bus
+         * master, so a DRAM-resident ring must leave the NPU in the
+         * chip's bus view (PA - 0x80000000), exactly like the rx buffers
+         * mt76 converts itself ("npu rx ring0 ... bus=").  Handing out
+         * the raw PA is silicon-proven fatal once the stages stay up:
+         * first ring DMA -> PCIe Completion Timeout storm -> chip wedge
+         * -> firmware re-download timeout (r31 boot: T=78s, AER
+         * [14c3:6899] CmpltTO).  Legacy main-SRAM placement
+         * (< 0x80000000) is not PCIe reachable; leave as-is.
+         */
+        if (val >= 0x80000000u)
+            val -= 0x80000000u;
         wr_u32(msg->d, val);
+#ifndef WFO_MT7996_HOST_TEST
+        /* r24 telemetry: last ring PA handed to the host (host view 0x1e903fcc) */
+        ((volatile uint32_t *)(uintptr_t)(NPU_SHMEM_BASE + 0x3fc0u))[3] = val;
+#endif
         return NPU_RPC_OK;
 
     case WLAN_GET_NPU_VERSION:
@@ -117,6 +138,18 @@ static int wfo_handle_set_pcie_addr(uint32_t ifidx, uint32_t reg_pa)
         g_mt7996_wfo.pcie_rro_b0_reg = reg_pa;
         if (reg_pa && g_mt7996_wfo.rro_b0_size > 0u)
             wfo_hw_w32(reg_pa + 0x08u, g_mt7996_wfo.rro_b0_size - 1u);
+#ifndef WFO_MT7996_HOST_TEST
+        /* r27 telemetry: the chip register address mt76 handed us (host
+         * view 0x1e903fd0) and what the ring-size write read back
+         * (0x1e903fd4) -- proves whether the NPU can reach the chip BAR */
+        {
+            volatile uint32_t *wd = (volatile uint32_t *)(uintptr_t)
+                (NPU_SHMEM_BASE + 0x3fc0u);
+            wd[4] = reg_pa;
+            if (reg_pa)
+                wd[5] = wfo_hw_r32(reg_pa + 0x08u);
+        }
+#endif
         return NPU_RPC_OK;
     case 2u:
         g_mt7996_wfo.pcie_rro_b2_reg = reg_pa;
@@ -255,6 +288,24 @@ static int wfo_handle_inode_ctrl(uint32_t ifidx, const uint8_t *d, uint16_t len)
     uint32_t dir = (len >= 12u) ? rd_u32(d) : 0u;
     uint32_t addr = (len >= 16u) ? rd_u32(d + 4u) : 0u;
 
+    /*
+     * Wire format (silicon-proven r30, sha e052fbc4):
+     *   hdr[3:0] = operation (mt76_npu_send_msg ifindex: START_STAGE1=2,
+     *   START_STAGE2=7, STOP=4, RESET_POOLS=6), hdr[7:4] = SET,
+     *   payload = operation args.  mt76_npu_send_msg(npu, op, func, val)
+     *   ships a single u32 arg (len 12, val 0 for the START ops);
+     *   mt76_npu_send_txrx_addr ships {dir, in_count, out_status,
+     *   out_count} (len 24) for SET_ADDR_ELEM/SET_SESSION/RESET_BA.
+     * The r29 "len == 12 -> ifidx = payload[0]" alias was exactly wrong:
+     * payload[0] is the val argument (0), so every START/STOP op was
+     * rewritten to SET_ADDR_ELEM(0, 0) and FAILed (r29/r30 boot stalls).
+     * Dispatch on the header ifindex; the START cases ignore dir/addr.
+     */
+#ifndef WFO_MT7996_HOST_TEST
+    /* r30 telemetry: last INODE op served by this handler (0x1e903fd8);
+     * if it freezes on 2/7 while flags stay 0x2x, the case body hung. */
+    ((volatile uint32_t *)(uintptr_t)(NPU_SHMEM_BASE + 0x3fc0u))[6] = ifidx;
+#endif
     switch (ifidx) {
     case WLAN_INODE_SET_ADDR_ELEM:
         if (dir >= MT7996_WFO_ADDR_ELEM_NUM || addr == 0u || addr >= 0xC0000000u)
@@ -271,12 +322,14 @@ static int wfo_handle_inode_ctrl(uint32_t ifidx, const uint8_t *d, uint16_t len)
         return NPU_RPC_OK;
 
     case WLAN_INODE_START_STAGE1:
-        /* Stage 1 start: initialize FE TDMA + enable RRO & slow-path */
+        /* Stage 1 start: enable RRO & slow-path.  The FE TDMA block
+         * (0x1fb5xxxx) is NOT reachable from the NPU RV32 harts: any
+         * access wedges the mailbox hart (r29 serial: stall right after
+         * "failed setting NPU wlan txrx addr2").  tdma_initialized stays
+         * 0 forever, which gates txdone_drain/tdma_rx_poll/tx_enqueue;
+         * host delivery rides RRO -> slow_rx -> HostADPT GDMA instead.
+         * mt7996_tdma_init_tx/rx must not be called on this platform. */
         wfo_ring_catchup("stage1");
-        if (!g_mt7996_wfo.tdma_initialized) {
-            mt7996_tdma_init_tx();
-            mt7996_tdma_init_rx();
-        }
         g_mt7996_wfo.stop_req = 0u;
         g_mt7996_wfo.rro_active = 1u;
         g_mt7996_wfo.slow_path_active = 1u;
@@ -310,10 +363,6 @@ static int wfo_handle_inode_ctrl(uint32_t ifidx, const uint8_t *d, uint16_t len)
     case WLAN_INODE_START_STAGE2:
         /* Stage 2 start: release full TX fast/slow + RRO + HostADPT pipeline */
         wfo_ring_catchup("stage2");
-        if (!g_mt7996_wfo.tdma_initialized) {
-            mt7996_tdma_init_tx();
-            mt7996_tdma_init_rx();
-        }
         g_mt7996_wfo.hadpt_reinit_tx = 1u;
         g_mt7996_wfo.hadpt_reinit_rx = 1u;
         g_mt7996_wfo.stop_req = 0u;
@@ -512,6 +561,7 @@ void mt7996_wfo_boot_init(void)
     uintptr_t main_va;
     uint32_t mib_wfo_main;
     uint32_t h;
+    volatile uint32_t *wd = (volatile uint32_t *)(uintptr_t)(NPU_SHMEM_BASE + 0x3fc0u);
 
     memset(&g_mt7996_wfo, 0, sizeof(g_mt7996_wfo));
     for (h = 0u; h < 8u; h++)
@@ -527,9 +577,34 @@ void mt7996_wfo_boot_init(void)
      */
     mib_wfo_main = wfo_hw_r32((uint32_t)(AIROHA_NPU_MBOX_BASE +
                                          AIROHA_NPU_MIB_REG(AIROHA_NPU_MIB_WFO_MAIN)));
+    wd[0] = 0x57460000u;
+    wd[1] = mib_wfo_main;
+    wd[2] = 0u;
+    wd[3] = 0u;
     if (mib_wfo_main) {
         g_mt7996_wfo.main_dram_pa = mib_wfo_main;
         main_va = (uintptr_t)wfo_dram_uncached(mib_wfo_main);
+        wd[0] = 0x57460001u; /* DRAM branch taken */
+        /*
+         * r24: first-touch self-test of the NPU's DRAM uncached window over
+         * the whole ring region (host view 0x1e903fc8, 0 = PASS).  If the
+         * alias does not land on the DTS PA, every WFDMA ring would be
+         * programmed against memory the MT7996 never sees: RX dies before
+         * the first BSS starts, exactly the r23 NPU symptom.
+         */
+        {
+            volatile uint32_t *mv = (volatile uint32_t *)main_va;
+            uint32_t v0, v1;
+
+            mv[0] = 0xA55A5A5Au;
+            mv[WFO_MAIN_TOTAL_BYTES / 4u - 1u] = 0x5AA55AA5u;
+            v0 = mv[0];
+            v1 = mv[WFO_MAIN_TOTAL_BYTES / 4u - 1u];
+            wd[2] = (v0 == 0xA55A5A5Au && v1 == 0x5AA55AA5u) ?
+                    0u : ((v0 ^ v1) | 0x80000000u);
+            mv[0] = 0u;
+            mv[WFO_MAIN_TOTAL_BYTES / 4u - 1u] = 0u;
+        }
     } else {
         if (sram_end + WFO_MAIN_TOTAL_BYTES > main_limit) {
             npu_printf("[WFO-MT7996] Main SRAM insufficient: end=0x%08x need=0x%x\n",
