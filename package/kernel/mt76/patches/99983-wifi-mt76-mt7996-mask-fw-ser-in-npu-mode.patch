@@ -1,0 +1,58 @@
+From: XR1710G local firmware work
+Subject: [PATCH] wifi: mt76: mt7996: mask FW SER self-recovery in NPU mode
+
+On the XR1710G (AN7581 + MT7996AV, clean-room WFO NPU bridge) the MT7996
+firmware asserts MT_MCU_CMD (SER L1: STOP_DMA) through MT_INT_MCU_CMD
+every ~93 seconds while the device is in NPU offload mode
+(npu_enable=1).  mmio.c turns that into mt7996_reset() ->
+mt7996_mac_reset_work(), which stops DMA, tears the MCU down and
+restarts every BSS.  Beacons never live long enough for a station to
+see the SSID: no client can ever associate in this state.
+
+Silicon evidence (r32 image, COMPAT 0x45F, blob md5 15cf20d3):
+  [143.829] phy0 L1 SER recovery start. / completed.
+  [236.296] phy0 L1 SER recovery start. / completed.
+  [329.248] survey MIB timeout (seq 6), ignoring
+  [329.255] phy0 L1 SER recovery start. / completed.
+With npu_enable=0 (modules.d/64-mt76 removed): zero SER lines and zero
+AER lines at T=282s, beacons stable on all three bands.  The loop is
+therefore a direct consequence of the NPU handoff, not an FW default
+behaviour of the idle AP.
+
+Until the chip-side WRDM/WFDMA ring handoff is complete, ask the
+firmware to mask all SER recovery triggers (UNI_CMD_SER_SET with
+mask 0) when the NPU backend is active.  This is scoped to
+mt76_npu_device_active() so the npu_enable=0 path is byte-identical.
+The host-side recovery machinery is untouched: real MT_INT_MCU_CMD
+asserts and the full-reset path remain in place, they simply are not
+triggered by the firmware's hang detectors while the NPU handoff is
+under bring-up.
+
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1930,6 +1930,25 @@ int __mt7996_register_device(struct mt799
+ 	if (ret)
+ 		goto stop_hw;
+ 
++	/*
++	 * r33: the MT7996 FW asserts SER L1 (MT_MCU_CMD STOP_DMA via
++	 * MT_INT_MCU_CMD) roughly every 93 s in NPU offload mode on this
++	 * platform; the resulting mt7996_mac_reset_work() restarts every
++	 * BSS, so beacons never live long enough for a station to see the
++	 * SSID (silicon-proven r32: L1 SER at T=143/236/329s, zero with
++	 * npu_enable=0).  Mask the FW SER triggers until the chip-side
++	 * WRDM/WFDMA handoff is finished; host-side recovery paths stay
++	 * intact.
++	 */
++	if (mt76_npu_device_active(&dev->mt76)) {
++		ret = mt7996_mcu_set_ser(dev, UNI_CMD_SER_SET, 0, 0);
++		if (ret)
++			dev_info(dev->mt76.dev,
++				 "failed to mask FW SER triggers: %d\n", ret);
++		else
++			dev_info(dev->mt76.dev, "FW SER triggers masked (NPU mode)\n");
++	}
++
+ 	ret = mt7996_npu_hw_init(dev);
+ 	if (ret)
+ 		goto stop_hw;

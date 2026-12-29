@@ -1,0 +1,77 @@
+From: XR1710G local firmware work
+Subject: [wifi]: mt76: npu: carry the TXD inline in the TX frame buffer
+
+r41-expt.  With the WRDM rings finally flowing (r38 raw-PA fix) every
+host-sourced frame still died before the air: hostapd logs
+"did not acknowledge authentication response" forever while the WRDM TX
+ring (0x84A40000, band0) consumes descriptors at line rate (CPU_IDX and
+DMA_IDX advance in lockstep, DONE clears on each posted desc).
+
+Ring forensics (r40 probe + live ioremap dump): a freshly posted probe
+response descriptor is well formed (ctrl VEND_LEN=76, LEN=327, raw-PA
+addr) and the buffer at desc.addr starts with "50 00" - the bare
+802.11 probe-response FC.  There is no TXD anywhere near it: the driver
+copies the TXD into desc.txwi[] and hands the chip a frame-only buffer,
+but the WRDM/NPU consumes host TX queues with the WFDMA mmio contract,
+where the buffer passed to the chip is [TXD | 802.11 frame] (exactly
+what mt76_dma_add_buf builds from tx_info.buf[0]+buf[1]).  The chip
+therefore parsed frame bytes as its TXD and silently dropped every
+auth response, probe response and data frame sourced from the host.
+
+Prepend the TXD into the skb headroom and point desc.addr at the new
+buffer start.  buf->addr is the caller's dma-mapped frame start; the
+platform hands out identity (PA) stream mappings (r38 proved the WRDM
+reads/writes raw PAs on these rings), so shifting it back over the
+pushed headroom is correct; re-sync the extended range for the device.
+Keep the legacy desc.txwi[] copy in case the firmware reads both.
+
+--- a/npu.c
++++ b/npu.c
+@@ -310,17 +310,41 @@ int mt76_npu_dma_add_buf(struct mt76_ph
+ 	u16 txwi_len = min_t(u16, phy->dev->drv->txwi_size, NPU_TXWI_LEN);
+ 	struct airoha_npu_tx_dma_desc *desc = (void *)q->desc;
+ 	u32 ctrl;
+ 	int ret;
+ 
+-	ctrl = FIELD_PREP(NPU_TX_DMA_DESC_VEND_LEN_MASK, txwi_len) |
+-	       FIELD_PREP(NPU_TX_DMA_DESC_LEN_MASK, skb->len) |
+-	       NPU_TX_DMA_DESC_DONE_MASK;
+-
+-	/* TODO: Take into account unlinear skbs */
+-	memcpy(desc[q->head].txwi, txwi_ptr, txwi_len);
+-	desc[q->head].addr = mt76_npu_bus_addr(q, buf->addr);
++	/* TODO: Take into account unlinear skbs */
++	if (skb_headroom(skb) >= txwi_len) {
++		/*
++		 * The WRDM/NPU consumes the host TX ring with the WFDMA
++		 * mmio contract: the buffer at desc.addr carries
++		 * [TXD | 802.11 frame].  Ship the TXD inline instead of
++		 * frame-only (r40 ring dump: chip saw bare frame bytes
++		 * where its TXD belonged and dropped everything).
++		 * buf->addr is the dma-mapped frame start on an identity
++		 * mapping platform (r38 raw-PA silicon evidence), so it
++		 * shifts back over the pushed headroom; re-sync the
++		 * extended range for the device.
++		 */
++		skb_push(skb, txwi_len);
++		memcpy(skb->data, txwi_ptr, txwi_len);
++		buf->len += txwi_len;
++		dma_sync_single_for_device(phy->dev->dma_dev,
++					   buf->addr - txwi_len, buf->len,
++					   DMA_TO_DEVICE);
++		ctrl = FIELD_PREP(NPU_TX_DMA_DESC_VEND_LEN_MASK, txwi_len) |
++		       FIELD_PREP(NPU_TX_DMA_DESC_LEN_MASK, buf->len) |
++		       NPU_TX_DMA_DESC_DONE_MASK;
++		desc[q->head].addr =
++			mt76_npu_bus_addr(q, buf->addr - txwi_len);
++	} else {
++		ctrl = FIELD_PREP(NPU_TX_DMA_DESC_VEND_LEN_MASK, txwi_len) |
++		       FIELD_PREP(NPU_TX_DMA_DESC_LEN_MASK, skb->len) |
++		       NPU_TX_DMA_DESC_DONE_MASK;
++		desc[q->head].addr = mt76_npu_bus_addr(q, buf->addr);
++	}
++	memcpy(desc[q->head].txwi, txwi_ptr, txwi_len);
+ 
+ 	/* The NPU polls DONE independently of the producer index. */
+ 	dma_wmb();
+ 	WRITE_ONCE(desc[q->head].ctrl, ctrl);

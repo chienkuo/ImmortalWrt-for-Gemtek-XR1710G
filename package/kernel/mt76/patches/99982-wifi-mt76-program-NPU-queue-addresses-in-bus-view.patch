@@ -1,0 +1,76 @@
+From: XR1710G local firmware work
+Subject: [PATCH] wifi: mt76: program NPU RX/TX buffer addresses in the AN7581 bus view
+
+The FE/WFDMA masters that move Wi-Fi payloads on AN7581 address host DRAM
+through the first-1GiB window (bus = PA - 0x80000000), not through the raw
+physical address.  The chip-side RRO/WFDMA rings already receive their
+addresses from the NPU firmware in that view (MIB16 contract); the
+per-descriptor buffer addresses mt76 programs into the NPU queues must
+match, otherwise the WFDMA token writes land outside anything the chip can
+reach: mt76-npu completion IRQs never fire (rx stays 0) and the stalled
+escalation hangs the WM MCU a minute or so after the BSS starts (AER
+Completion Timeout).  Silicon evidence (r24/r25 telemetry, AN7581+MT7996):
+RRO desc_base as a raw DRAM PA never brought the AP up; in the bus view the
+chip came alive and survived well past the historical ~78 s death point.
+
+The WRDM descriptor rings themselves stay in the raw spelling: the NPU
+WRDM is an on-SoC master and the mainline vendor driver has always
+programmed them with raw PAs (dma_alloc_coherent on the NPU device).
+
+Only buffer addresses on the NPU RX fill and NPU TX add-buf paths are
+converted.  Non-NPU (host WED) queues keep the raw DMA address, so the
+npu_enable=0 path is untouched.  Pages outside the first GiB cannot be
+expressed in the bus view; they fall back to the raw value and simply
+never complete (pinning the pools to the window is a separate change).
+
+A bounded dev_info prints the first four RX buffer translations so the
+page-pool address coverage can be checked from dmesg.
+
+--- a/npu.c
++++ b/npu.c
+@@ -19,6 +19,18 @@
+ module_param(npu_enable, bool, 0444);
+ MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only, default off)");
+ 
++/*
++ * AN7581 bus view: the FE/WFDMA masters that read and write NPU queue
++ * buffers see DRAM at PA - 0x80000000 (first 1 GiB window).  Program
++ * buffer addresses in that view; anything outside cannot be reached.
++ */
++static inline u32 mt76_npu_bus_addr(struct mt76_queue *q, dma_addr_t addr)
++{
++	if (!mt76_queue_is_npu(q) || addr < 0x80000000ULL)
++		return (u32)addr;
++	return (u32)(addr - 0x80000000ULL);
++}
++
+ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+ {
+ 	int nframes = 0;
+@@ -39,7 +51,16 @@
+ 		e->dma_addr[0] = page_pool_get_dma_addr(page) + offset;
+ 
+ 		memset(&desc[q->head], 0, sizeof(*desc));
+-		desc[q->head].addr = e->dma_addr[0];
++		{
++			dma_addr_t bus = mt76_npu_bus_addr(q, e->dma_addr[0]);
++			static atomic_t npu_rxdbg = ATOMIC_INIT(4);
++
++			if (atomic_dec_if_positive(&npu_rxdbg) >= 0)
++				dev_info(dev->dev,
++					 "npu rx ring%d buf pa=%pad bus=%pad\n",
++					 q->hw_idx, &e->dma_addr[0], &bus);
++			desc[q->head].addr = bus;
++		}
+ 
+ 		q->head = (q->head + 1) % q->ndesc;
+ 		q->queued++;
+@@ -297,7 +317,7 @@
+ 
+ 	/* TODO: Take into account unlinear skbs */
+ 	memcpy(desc[q->head].txwi, txwi_ptr, txwi_len);
+-	desc[q->head].addr = buf->addr;
++	desc[q->head].addr = mt76_npu_bus_addr(q, buf->addr);
+ 
+ 	/* The NPU polls DONE independently of the producer index. */
+ 	dma_wmb();

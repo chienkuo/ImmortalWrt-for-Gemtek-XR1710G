@@ -1,0 +1,43 @@
+From: XR1710G local firmware work
+Subject: [PATCH] wifi: mt76: program NPU WRDM queue buffers with raw PA
+
+r38-expt.  The r32-era bus-view conversion (patch 99982) applied
+"PA - 0x80000000" to every buffer address in the NPU WRDM rings, on the
+evidence that the chip-side RRO/WFDMA masters address host DRAM through
+the first-1GiB window.  That evidence is valid for the chip masters
+(MIB16 / RRO descriptors), but the WRDM block itself lives inside the
+AN7581: it fetches descriptors from a raw PA (the ring base accepted in
+REG_RX_RING_BASE is a raw PA and DMA_IDX advances) and writes received
+frames to the buffer addresses found in those descriptors as raw PAs.
+
+Silicon proof (r36, official NPU firmware): with bus-view buffer addrs in
+the RX ring, WRDM completions arrive (CPU_IDX/DMA_IDX advance in
+lockstep, q19/q20 entries every second, variable lengths 134/156/170 seen
+during a phone connect attempt) but the host buffers read back all-zero —
+the frame payloads were written at PA - 0x80000000, a wrong 1 GiB-low
+location, and silently dropped.  No hostapd event ever fired.
+
+Program raw dma_addr_t on the NPU RX fill and NPU TX add-buf paths.  The
+chip-side RRO contract is untouched: it is fed by the NPU firmware via
+MIB16, not by these descriptors.
+
+--- a/npu.c
++++ b/npu.c
+@@ -21,11 +21,13 @@ MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only, de
+ /*
+  * AN7581 bus view: the FE/WFDMA masters that read and write NPU queue
+  * buffers see DRAM at PA - 0x80000000 (first 1 GiB window).  Program
+- * buffer addresses in that view; anything outside cannot be reached.
++ * The WRDM is an on-SoC master: it consumes NPU queue descriptors and
++ * the buffer addresses inside them as raw PAs (r38 silicon evidence:
++ * bus-view addrs made WRDM frame writes land in the void - host buffers
++ * read back all zero while DMA_IDX advanced).  Chip-side RRO masters
++ * keep their bus-view contract via the NPU firmware MIB16 path.
+  */
+ static inline u32 mt76_npu_bus_addr(struct mt76_queue *q, dma_addr_t addr)
+ {
+-	if (!mt76_queue_is_npu(q) || addr < 0x80000000ULL)
+-		return (u32)addr;
+-	return (u32)(addr - 0x80000000ULL);
++	return (u32)addr;
+ }
