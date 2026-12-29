@@ -98,8 +98,16 @@
 	 * (airoha/en7581_MT7996_npu_rv32.bin, pulled via an7581-npu-wlan.dtsi
 	 * firmware-name) on the mainline driver instead of the clean-room
 	 * stack below, with the mt76 WFO bridge forced on.
+	 *
+	 * r35-expt: FINISH the r13 experiment on silicon.  status=okay lets
+	 * the built-in mainline airoha_npu driver claim the cluster and boot
+	 * the official firmware; paired with keeping the wifi node's
+	 * airoha,npu phandle (delete-property removed below), mt76 talks to
+	 * the official stack instead of the compat bridge.  The clean-room
+	 * modules stay loaded-out via /etc/modules.d (45-airoha-npu,
+	 * 55-airoha-wfo) so exactly one firmware owns the harts.
 	 */
-	status = "disabled";
+	status = "okay";
 };
 
 &{/soc} {
@@ -143,25 +151,14 @@
 };
 
 /*
- * Drop the airoha,npu phandle the shared gemtek common.dtsi pins on the
- * mt7996 wifi node.  It points at the disabled mainline &npu, so
- * airoha_npu_get() fails in the of_find_device_by_node() leg — "mt7996e:
- * cannot find device node npu" — and never consults the clean-room compat
- * backend, leaving mt76's WLAN NPU/WED path inactive.  With the property
- * absent, airoha_npu_get() takes the !np leg and returns the compat object
- * that kmod-airoha-npu registers (airoha_npu_wfo_compat.c, commit
- * 5ecd555dd6c "bridge mt76 NPU offload to the clean-room NPU").  This
- * mirrors the non-UBI xr1710g profile, which simply omits the phandle;
- * common.dtsi is shared with the w1700k (mainline npu stays enabled
- * there), so a delete-property override is the surgical equivalent.
+ * r35-expt: the airoha,npu phandle from gemtek common.dtsi is KEPT (the
+ * pre-r35 clean-room build deleted it so airoha_npu_get() would fall
+ * through to the compat backend; with &npu status=okay above it now
+ * resolves to the mainline driver + official firmware).  To revert to
+ * the clean-room stack: restore the /delete-property block here AND
+ * rebuild, or for a quick revert keep this DTS and just remove
+ * 64-mt76's npu_enable=1 (pure-host mode, silicon-proven stable).
  */
-&pcie0 {
-	pcie@0,0 {
-		wifi@0,0 {
-			/delete-property/ airoha,npu;
-		};
-	};
-};
 
 &npu_clean {
 	status = "okay";

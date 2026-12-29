@@ -13,7 +13,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=airoha-758x-wfo
 PKG_VERSION:=1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=10
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
@@ -23,7 +23,10 @@ define KernelPackage/airoha-wfo
   TITLE:=Airoha OpenNPU Wi-Fi Offload (WFO) host & backend stub
   DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583||TARGET_airoha_an7552)
   FILES:=$(PKG_BUILD_DIR)/kernel/airoha-wfo.ko
-  AUTOLOAD:=$(call AutoLoad,55,airoha-wfo)
+  # No AUTOLOAD since r36: pairs with kmod-airoha-npu; the clean-room WFO
+  # dataplane must never auto-load while mainline airoha_npu + official
+  # firmware own the cluster (boot panic).  Load manually for clean-room
+  # experiments only.
 endef
 
 define KernelPackage/airoha-wfo/description

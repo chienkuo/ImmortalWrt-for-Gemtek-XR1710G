@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-npu-kmod
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=2
+PKG_RELEASE:=7
 
 include $(INCLUDE_DIR)/kernel.mk
 include $(INCLUDE_DIR)/package.mk
@@ -14,7 +14,12 @@ define KernelPackage/airoha-npu
   DEPENDS:=@TARGET_airoha +airoha-npu-firmware
   MAINTAINER:=Airoha Open SoC Clean-Room Project
   FILES:=$(PKG_BUILD_DIR)/airoha_npu_clean.ko
-  AUTOLOAD:=$(call AutoLoad,45,airoha_npu_clean)
+  # No AUTOLOAD since r36: with the r35 DTB the built-in mainline
+  # airoha_npu driver owns npu@1e900000 with the official firmware; an
+  # auto-loaded clean-room driver races it for the same SRAM and panics
+  # the kernel at boot (serial-proven: paging request @ NPU SRAM, then
+  # CRED corruption).  Load manually (modprobe airoha_npu_clean) only
+  # on a clean-room DTB (npu disabled + delete-property restored).
 endef
 
 define KernelPackage/airoha-npu/description
