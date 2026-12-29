@@ -69,6 +69,35 @@ dmesg cut-here WARNs ...... 0     AER CmpltTO .. 0     SER recovery .. 0
 probe traces (deleted) .... 0     MemFree ........ 1.6 GB (no leak after 15 h soak)
 ```
 
+## Post-recovery mandatory step: restore the factory calibration volume
+
+Chainloader HTTP recovery reformats the UBI and recreates `factory`
+(data_bytes=0) on EVERY flash - the r35/r36/r42 recovery flashes each wiped it.
+Symptoms of the empty volume (fixed 2026-12-29): dmesg `eeprom load fail, use
+default bin` + `eeprom tx_power zeros detected`, WiFi BSSIDs from the shipped
+default bin (00:0C:43:26:60:1x), bridge MAC 00:AA:BB:01:23:40 (U-Boot default).
+Original calibration was never lost: vendor DSD partition (mtd2 backup
+`~/Desktop/xr1710g-boot-backup-20261114/mtd2-backup.bin`) -> 64 KiB volume
+image `/tmp/www/factory_vol.bin` (sha256
+`65029276f587e48b5dfa9921aa34eca28c2410901c1458b69654b767d53bcfae`, layout
+matches the shipped DTB: eeprom@0x0 0x1e00, wan_mac@0x5000, lan_mac@0x6000).
+
+One-line restore after any http_recovery flash (factory = ubi0_3 on this unit,
+verify with `ubinfo -a` before writing):
+
+```sh
+wget -q http://<mac-ip>:8000/factory_vol.bin -O /tmp/factory_vol.bin && \
+  sha256sum /tmp/factory_vol.bin && \
+  ubiupdatevol /dev/ubi0_3 /tmp/factory_vol.bin && \
+  ubinfo -d 0 -n 3 | grep -i "data bytes"   # must read 65536
+```
+
+Verified restore: dmesg eeprom warnings gone, phy0.0-ap0 MAC becomes
+00:58:28:D7:3D:19 (factory lan_mac+1).  Cosmetic residue: bridge/lan MAC stays
+00:AA:BB:01:23:40 - the chainloader injects `mac-address` DT properties on the
+gdm nodes and `of_get_mac_address()` prefers them over nvmem cells; pin via
+`uci set network.@device[0].macaddr=...` if it must match factory.
+
 ## Open threads
 
 - Formally re-validate pure-host fallback (`npu_enable=0` in `64-mt76`) against r42 image.
