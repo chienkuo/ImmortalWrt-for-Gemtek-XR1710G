@@ -218,7 +218,7 @@
 		#address-cells = <3>;
 		#size-cells = <2>;
 
-		wifi@0,0 {
+		wifi0: wifi@0,0 {
 			reg = <0 0 0 0 0>;
 			#address-cells = <1>;
 			#size-cells = <0>;

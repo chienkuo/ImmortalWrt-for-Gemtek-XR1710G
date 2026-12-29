@@ -1,0 +1,74 @@
+# Re-assert the factory MAC on the netdevs whose address hits the wire.
+#
+# The chainloader injects vendor-placeholder "mac-address" DT properties
+# (00:aa:bb:01:23:4x) into the AN7581 gdm ethernet nodes on every boot.
+# of_get_mac_address() prefers a DT property over the nvmem fallback, so
+# the DTS wiring to the factory volume (lan_mac@0x6000, wan_mac@0x5000)
+# is never consulted and the wired side keeps the placeholder even after
+# the factory calibration volume has been restored.  Until the injected
+# properties are gone from the bootloader DT, fix it up from userspace.
+#
+# Only the two bridge MACs that are actually visible on the wire are
+# touched:
+#   br-lan    -> lan_mac (LAN-side bridge, source MAC of all LAN frames)
+#   wan       -> wan_mac (bridge above eth0; source MAC of routed WAN frames)
+# eth0 is deliberately NOT touched: it is the MT7530 trunk carrying
+# lan2/lan3/lan4, and bringing it down for a MAC change kills every
+# switched port plus this management path (live proven: it locked us
+# out of the box).  As a bridge member its own MAC is cosmetic; frames
+# egress with the bridge's elected address.  lan2/lan3/lan4 netdev MACs
+# are cosmetic for the same reason.
+#
+# This also survives a chainloader recovery flash (which recreates the
+# factory volume EMPTY): the guards below simply no-op until the volume
+# is restored, and start asserting again on the next boot.  Never write a
+# zero/blank MAC.
+
+[ "$ACTION" = add ] || exit 0
+
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "gemtek,xr1710g-ubi" ] || exit 0
+
+case "$INTERFACE" in
+br-lan)	want_key=lan ;;
+wan)	want_key=wan ;;
+*)	exit 0 ;;
+esac
+
+# Resolve the factory volume by UBI volume name, never by volume number:
+# the recovery flash could hand out different numbers.
+vol=""
+for d in /sys/class/ubi/ubi?_*; do
+	[ "$(cat "$d/name" 2>/dev/null)" = factory ] || continue
+	vol="/dev/$(basename "$d")"
+	break
+done
+[ -e "$vol" ] || exit 0
+
+get_mac() {
+	# $1 = volume, $2 = byte offset; prints aa:bb:cc:dd:ee:ff or nothing
+	hexdump -v -n 6 -s "$2" -e '6/1 "%02x"' "$1" 2>/dev/null |
+		sed 's/../&:/g;s/:$//'
+}
+
+lan_mac=$(get_mac "$vol" 24576)
+wan_mac=$(get_mac "$vol" 20480)
+
+case "$lan_mac" in "" | "00:00:00:00:00:00" | "ff:ff:ff:ff:ff:ff")	lan_mac="" ;; esac
+case "$wan_mac" in "" | "00:00:00:00:00:00" | "ff:ff:ff:ff:ff:ff")	wan_mac="" ;; esac
+
+want=""
+[ "$want_key" = lan ] && want="$lan_mac"
+[ "$want_key" = wan ] && want="$wan_mac"
+[ -n "$want" ] || exit 0
+
+# Let netifd finish its own interface setup (including the bridge MAC
+# election on first port add) before asserting, so we win the race.
+sleep 3
+
+cur=$(cat "/sys/class/net/$INTERFACE/address" 2>/dev/null)
+[ "$cur" = "$want" ] && exit 0
+
+# In-place change only: a bridge accepts a new address while up, and at
+# the "add" event no traffic is flowing yet.  Never down/up anything
+# from a hotplug script (lesson learned the hard way on the trunk).
+ip link set dev "$INTERFACE" address "$want" 2>/dev/null || exit 0

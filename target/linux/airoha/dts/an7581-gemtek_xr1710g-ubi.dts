@@ -107,7 +107,15 @@
 	 * modules stay loaded-out via /etc/modules.d (45-airoha-npu,
 	 * 55-airoha-wfo) so exactly one firmware owns the harts.
 	 */
-	status = "okay";
+	/* r43-expt: back to the clean-room OpenNPU stack on silicon.
+	 * disabled => the built-in mainline driver never claims the
+	 * cluster and the official blob never boots; the harts are idle
+	 * for airoha_npu_clean.ko (npu@1e800000 below).  r35-expt above
+	 * stays as history: it was the first end-to-end NPU offload on
+	 * this board (official FW), see 2026-12-28-official-npu-silicon-
+	 * bringup.md.
+	 */
+	status = "disabled";
 };
 
 &{/soc} {
@@ -159,6 +167,16 @@
  * rebuild, or for a quick revert keep this DTS and just remove
  * 64-mt76's npu_enable=1 (pure-host mode, silicon-proven stable).
  */
+
+/*
+ * r43-expt: exactly that revert, per the note above.  Without the phandle
+ * airoha_npu_get() (kernel patch 9999-81) falls through to the compat
+ * backend that airoha_npu_clean.ko registers itself, and mt76 offloads
+ * through kmod-airoha-wfo instead of the official stack.
+ */
+&wifi0 {
+	/delete-property/ airoha,npu;
+};
 
 &npu_clean {
 	status = "okay";

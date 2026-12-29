@@ -14,12 +14,21 @@ define KernelPackage/airoha-npu
   DEPENDS:=@TARGET_airoha +airoha-npu-firmware
   MAINTAINER:=Airoha Open SoC Clean-Room Project
   FILES:=$(PKG_BUILD_DIR)/airoha_npu_clean.ko
-  # No AUTOLOAD since r36: with the r35 DTB the built-in mainline
-  # airoha_npu driver owns npu@1e900000 with the official firmware; an
-  # auto-loaded clean-room driver races it for the same SRAM and panics
-  # the kernel at boot (serial-proven: paging request @ NPU SRAM, then
-  # CRED corruption).  Load manually (modprobe airoha_npu_clean) only
-  # on a clean-room DTB (npu disabled + delete-property restored).
+  AUTOLOAD:=$(call AutoLoad,90,airoha_npu_clean)
+  # r45: AUTOLOAD restored, but deliberately AFTER 64-mt76.  Silicon-
+  # proven twice (r44 sysupgrade): when the NPU/WFO stack is live while
+  # mt7996e first probes, the MT7996 firmware download never completes
+  # (serial: "NPU version: 0.1119" then "Timeout for initializing
+  # firmware" loop, wfo_state_flags=0x21, no phy).  The card must be
+  # initialised on the host path once; loading the clean-room driver
+  # late (here) then brings up the full OpenNPU control plane (8 harts,
+  # /proc/airoha_npu, airoha-soc-ctl, LuCI page) without touching the
+  # running WLAN.  mt76 only resolves npu_get() at probe time, so WFO
+  # dataplane attach needs a reprobe, and manual reprobe zombies the
+  # mt7996 MCU ("Message 00120012 timeout") -- dataplane offload stays
+  # a separate work item (see docs/crysister-wfo-issue.md Blocker2).
+  # DO NOT load this while the mainline airoha_npu driver owns the
+  # cluster on a DTB with &npu status=okay (r36 boot panic).
 endef
 
 define KernelPackage/airoha-npu/description

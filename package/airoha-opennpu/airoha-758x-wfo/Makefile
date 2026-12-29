@@ -23,10 +23,12 @@ define KernelPackage/airoha-wfo
   TITLE:=Airoha OpenNPU Wi-Fi Offload (WFO) host & backend stub
   DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583||TARGET_airoha_an7552)
   FILES:=$(PKG_BUILD_DIR)/kernel/airoha-wfo.ko
-  # No AUTOLOAD since r36: pairs with kmod-airoha-npu; the clean-room WFO
-  # dataplane must never auto-load while mainline airoha_npu + official
-  # firmware own the cluster (boot panic).  Load manually for clean-room
-  # experiments only.
+  AUTOLOAD:=$(call AutoLoad,91,airoha-wfo)
+  # r45: AUTOLOAD restored as a pair with 90-airoha-npu (must load
+  # after it: WFO maps the shared SRAM the host driver sets up), and
+  # for the same reason as there, after 64-mt76 -- never while the
+  # MT7996 firmware download can still race the WFO bringup, and never
+  # while mainline airoha_npu + official firmware own the cluster.
 endef
 
 define KernelPackage/airoha-wfo/description
