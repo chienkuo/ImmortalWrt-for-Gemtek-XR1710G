@@ -63,4 +63,9 @@ MT7996 固件 NPU 模式首下载与 WFO bringup 的时序协商（从 `wfo_stat
 | r42-recovery | `89805aed` | 官方栈定版（回滚锚点，在 Mac /tmp/www） |
 | r43-cleanroom | `ba2b84d9` | DTB 翻转首刷（无自加载，控制面靠手动 modprobe） |
 | r44-cleanroom-auto | `a0f24197` | AUTOLOAD 45/55 实验 → **WiFi 固件时序雷，已回退** |
-| r45-cleanroom-late | `ede8b8e8` | **在役**：AUTOLOAD 90/91，全自动，WiFi 无扰 |
+| r45-cleanroom-late | `ede8b8e8` | **设备在役**：AUTOLOAD 90/91，全自动，WiFi 无扰 |
+| r46-cleanroom-macfix | `480802e1` | r45 + hotplug 99-airoha-factory-mac 进镜像（base-files ipk 需全量 make 才会重打包，`make target/install` 不够），下次升级窗口刷 |
+
+踩坑补记：`target/linux/*/base-files/` 的覆盖文件是被 **base-files ipk** 打包的；只 cp 进
+仓库目录不够，必须让 `make`（全量，非仅 target/install）重打 ipk，刷写前用
+`unsquashfs4 -l <squashfs> etc/hotplug.d` 在镜像层验证，别只看仓库。
