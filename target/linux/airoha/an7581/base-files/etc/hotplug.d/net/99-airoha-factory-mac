@@ -68,7 +68,13 @@ sleep 3
 cur=$(cat "/sys/class/net/$INTERFACE/address" 2>/dev/null)
 [ "$cur" = "$want" ] && exit 0
 
-# In-place change only: a bridge accepts a new address while up, and at
-# the "add" event no traffic is flowing yet.  Never down/up anything
-# from a hotplug script (lesson learned the hard way on the trunk).
-ip link set dev "$INTERFACE" address "$want" 2>/dev/null || exit 0
+# A bridge with live ports refuses an in-place address change (EBUSY),
+# hence the down/up fallback.  This is safe HERE because the case above
+# matches only the two virtual bridges and only on their "add" event,
+# i.e. the device just appeared and no user traffic rides it yet.
+# Physical netdevs (eth0 = MT7530 trunk) must never get this treatment.
+ip link set dev "$INTERFACE" address "$want" 2>/dev/null || {
+	ip link set dev "$INTERFACE" down 2>/dev/null
+	ip link set dev "$INTERFACE" address "$want" 2>/dev/null
+	ip link set dev "$INTERFACE" up 2>/dev/null
+}
