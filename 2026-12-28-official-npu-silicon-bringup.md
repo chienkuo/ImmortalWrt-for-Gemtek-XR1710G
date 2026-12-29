@@ -15,6 +15,16 @@ This is the first time any NPU-offload path (clean-room or official) has moved 8
 
 r42 is the current definitive state on the device and in `package/kernel/mt76` (`PKG_RELEASE=19`, patches 99983 SER-mask, 99985 raw-PA, 99986 TXD-inline; probe patch 99984 deleted before the final build).
 
+**Release image** (matches device state; recovery-grade, chainloader HTTP flash):
+`immortalwrt-r42-recovery.itb` — 88,691,835 B,
+sha256 `89805aeddc5e7447d334c0d051b446b3ed2dc13a0873934eedb6a9120145aaf0`.
+Packaging gotcha learned the hard way: rootfs stages the **stripped** ko (apk
+payload differs in md5 from the `.pkgdir` build output by design) and reuses
+apks/stamps aggressively — a ko-only rebuild needs
+`make package/kernel/mt76/{clean,compile}` + `make package/install` +
+`make target/install` (rootfs-cache lives at `build_dir/target-*/rootfs-cache-airoha*`,
+NOT under `linux-<subtarget>/`).
+
 ## The three silicon facts this cost a night to learn
 
 1. **WRDM is an on-SoC (AN7581) master — ring buffers are raw PAs.**
